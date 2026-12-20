@@ -1,0 +1,71 @@
+#pragma once
+
+#include "retroblast/adapters/ConsoleAdapter.hpp"
+#include "retroblast/input/InputTypes.hpp"
+
+#include <optional>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace retroblast::input {
+
+struct MappingProfile {
+    adapters::ConsoleId console { adapters::ConsoleId::Nes };
+    std::string controllerTypeKey;
+    std::string individualDeviceKey; // empty = shared across all devices of this controllerTypeKey
+    std::string gameId;              // empty = console default, non-empty = per-game override
+
+    std::unordered_map<adapters::ActionId, PhysicalControl> bindings;
+    AnalogCalibration calibration {};
+    TurboSpeed turboSpeed { TurboSpeed::Medium };
+
+    // Menu safety: pause shortcut remains accessible independent of game bindings.
+    PhysicalButton pauseButton { PhysicalButton::Guide };
+    bool allowStartSelectPauseChord { true };
+
+    std::optional<PhysicalControl> bindingFor(adapters::ActionId action) const;
+    std::optional<adapters::ActionId> findConflict(
+        const PhysicalControl& control,
+        std::optional<adapters::ActionId> ignoringAction = std::nullopt
+    ) const;
+
+    static MappingProfile createDefaultForConsole(
+        adapters::ConsoleId console,
+        const std::string& controllerTypeKey = "generic_gamepad"
+    );
+};
+
+// Stores and resolves profiles by console, controller type, optional individual
+// device override, and optional per-game override. Player port NEVER alters resolution.
+class ProfileStoreMemory {
+public:
+    void upsert(MappingProfile profile);
+    bool remove(
+        adapters::ConsoleId console,
+        const std::string& controllerTypeKey,
+        const std::string& individualDeviceKey = "",
+        const std::string& gameId = ""
+    );
+
+    MappingProfile resolve(
+        adapters::ConsoleId console,
+        const DeviceIdentity& device,
+        const std::string& gameId = ""
+    ) const;
+
+    const std::vector<MappingProfile>& allProfiles() const noexcept { return profiles_; }
+    void replaceAll(std::vector<MappingProfile> profiles);
+
+private:
+    const MappingProfile* findExact(
+        adapters::ConsoleId console,
+        const std::string& controllerTypeKey,
+        const std::string& individualDeviceKey,
+        const std::string& gameId
+    ) const noexcept;
+
+    std::vector<MappingProfile> profiles_;
+};
+
+} // namespace retroblast::input

@@ -1,0 +1,6 @@
+[submodule "third_party/kit2d"]
+	path = third_party/kit2d
+	url = https://github.com/deianvn/kit2d.git
+[submodule "third_party/libretro-fceumm"]
+	path = third_party/libretro-fceumm
+	url = https://github.com/libretro/libretro-fceumm.git
