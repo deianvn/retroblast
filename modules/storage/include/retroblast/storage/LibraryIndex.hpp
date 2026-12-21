@@ -21,6 +21,7 @@ struct LibraryGameEntry {
     bool favourite { false };
     std::int64_t lastPlayedUnix { 0 };
     bool resumeAvailable { false };
+    bool listed { true }; // Old source metadata is retained for identity/favourite resolution after lazy loading.
     bool fileAvailable { true }; // false when evicted on tvOS until recovered/re-imported
 
     const std::string& title() const noexcept {

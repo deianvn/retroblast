@@ -69,7 +69,7 @@ NesAdapter::NesAdapter() {
     profile_.supportedCheatFormats = { CheatFormat::NesGameGenie };
     profile_.supportsTvRemote = false;
 
-    // 10-step wizard order placing A at Step 6 of 10 and optional Turbo buttons at Steps 9-10.
+    // NES action descriptors; the wizard places Select and Start after all other mapping steps.
     actions_ = {
         { ActionId::DPadUp, "dpad_up", "D-Pad Up", true, false, std::nullopt, false, RETRO_DEVICE_ID_JOYPAD_UP },
         { ActionId::DPadDown, "dpad_down", "D-Pad Down", true, false, std::nullopt, false, RETRO_DEVICE_ID_JOYPAD_DOWN },

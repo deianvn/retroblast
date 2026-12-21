@@ -5,7 +5,7 @@ TV-only Android project targeting **ARM64 (`arm64-v8a`)** Android TV / Google TV
 
 ## Prerequisites
 
-1. Android SDK (API 35) and Android NDK r26+.
+1. JDK 21, Android SDK (API 35), Android NDK 28.2.13676358, SDK CMake/Ninja, Python 3, Git and GNU Make.
 2. Stage `kit2d`'s pinned SDL3 Android Java launcher sources once from the repository root:
 
 ```sh
@@ -23,9 +23,29 @@ cd targets/android-tv
 adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
-## Phase 0 Device Verification Checklist
+## Device verification
 
 - Appears only in the Android TV Leanback launcher (`LEANBACK_LAUNCHER`).
 - Navigates Console Library, Game List, Controls Wizard, and Assignment screen via TV remote D-Pad/Select/Back AND Bluetooth gamepads.
-- Loads bundled `libfceumm_libretro.so` and runs a user-provided `.nes` ROM with synced video/audio.
+- Loads bundled FCEUmm (NES), bsnes 2014 Performance (SNES), BlastEm (Sega Genesis), mGBA (GB/GBC/GBA), SwanStation (PS1) and ParaLLEl-N64.
+- Verify audio/video, analog controls, saves, cheats and your ROM sources on the target device.
 - Persists battery saves, save states, cheats, and controller profiles across app suspend/restart.
+
+The `preBuild` task builds the additional cores from the exact revisions in
+`cmake/cores.json` using the selected NDK, then includes their ARM64 shared
+libraries in the APK. First builds need internet access and take several minutes;
+subsequent builds reuse matching binaries. Source caches are isolated from the
+native builds. The frontend and FCEUmm are built by CMake as before.
+
+For a manual core build from the repository root:
+
+```sh
+python3 scripts/build_cores.py --platform android --ndk "$ANDROID_NDK_ROOT" \
+  --build-dir build/android-cores \
+  --output-dir targets/android-tv/app/src/main/jniLibs/arm64-v8a
+```
+
+Legal notices and core source revisions are packaged in `assets/licenses`.
+Before distributing a release, publish its matching complete source as described
+in [docs/LICENSES.md](../../docs/LICENSES.md). No signing keys are stored in the repository.
+PS1 and N64 use software rendering; verify performance on the actual TV device.

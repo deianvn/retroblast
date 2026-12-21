@@ -29,7 +29,7 @@ struct DeviceIdentity {
     ControllerKind kind { ControllerKind::Gamepad };
 };
 
-enum class PhysicalButton : std::uint8_t {
+enum class PhysicalButton : std::uint16_t {
     South = 0, // Cross / A
     East,      // Circle / B
     West,      // Square / X
@@ -46,6 +46,10 @@ enum class PhysicalButton : std::uint8_t {
     DPadLeft,
     DPadRight,
     Misc1,
+    // Distinct HID buttons for unmapped joysticks and incomplete SDL mappings.
+    RawFirst,
+    RawLast = RawFirst + 255,
+    Touchpad, // PS4/PS5 physical touchpad click; independent of finger touch events.
     Count,
 };
 
@@ -75,6 +79,10 @@ struct PhysicalControl {
         c.kind = PhysicalControlKind::Button;
         c.button = btn;
         return c;
+    }
+
+    static PhysicalControl fromRawButton(std::uint8_t index) noexcept {
+        return fromButton(static_cast<PhysicalButton>(static_cast<unsigned>(PhysicalButton::RawFirst) + index));
     }
 
     static PhysicalControl fromAxis(PhysicalAxis ax, bool positive) noexcept {

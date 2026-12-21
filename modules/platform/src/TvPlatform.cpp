@@ -27,6 +27,7 @@ std::optional<input::PhysicalButton> mapSdlGamepadButton(Uint8 button) noexcept 
     case SDL_GAMEPAD_BUTTON_DPAD_LEFT: return input::PhysicalButton::DPadLeft;
     case SDL_GAMEPAD_BUTTON_DPAD_RIGHT: return input::PhysicalButton::DPadRight;
     case SDL_GAMEPAD_BUTTON_MISC1: return input::PhysicalButton::Misc1;
+    case SDL_GAMEPAD_BUTTON_TOUCHPAD: return input::PhysicalButton::Touchpad;
     default: return std::nullopt;
     }
 }
@@ -239,6 +240,13 @@ void TvPlatform::shutdown() {
     kit_.reset();
 }
 
+UiCommand TvPlatform::navigationCommand(input::DeviceRuntimeId device, input::PhysicalButton button, UiCommand fallback) const {
+    if (navigationResolver_) {
+        if (const auto command = navigationResolver_(device, button)) return *command;
+    }
+    return fallback;
+}
+
 PlatformFrameEvents TvPlatform::pollEvents(input::DeviceRegistry& registry, bool textEntryActive) {
     PlatformFrameEvents events;
     SDL_Event ev {};
@@ -282,8 +290,26 @@ PlatformFrameEvents TvPlatform::pollEvents(input::DeviceRegistry& registry, bool
 
         case SDL_EVENT_JOYSTICK_BUTTON_DOWN:
         case SDL_EVENT_JOYSTICK_BUTTON_UP: {
-            if (openRawJoysticks_.find(ev.jbutton.which) == openRawJoysticks_.end()) {
-                break;
+            const auto mappedPad = openGamepads_.find(ev.jbutton.which);
+            const bool rawDevice = openRawJoysticks_.contains(ev.jbutton.which);
+            if (!rawDevice && mappedPad == openGamepads_.end()) break;
+            if (mappedPad != openGamepads_.end()) {
+                int count = 0;
+                auto** bindings = SDL_GetGamepadBindings(mappedPad->second, &count);
+                bool mapped = false;
+                for (int i = 0; bindings && i < count; ++i) {
+                    if (bindings[i]->input_type == SDL_GAMEPAD_BINDTYPE_BUTTON &&
+                        bindings[i]->input.button == ev.jbutton.button &&
+                        ((bindings[i]->output_type == SDL_GAMEPAD_BINDTYPE_BUTTON &&
+                            mapSdlGamepadButton(static_cast<Uint8>(bindings[i]->output.button)).has_value()) ||
+                         (bindings[i]->output_type == SDL_GAMEPAD_BINDTYPE_AXIS &&
+                            mapSdlGamepadAxis(static_cast<Uint8>(bindings[i]->output.axis.axis)).has_value()))) {
+                        mapped = true;
+                        break;
+                    }
+                }
+                SDL_free(bindings);
+                if (mapped) break; // The standard gamepad event handles this button once.
             }
             const bool pressed = (ev.type == SDL_EVENT_JOYSTICK_BUTTON_DOWN);
             const auto devId = static_cast<input::DeviceRuntimeId>(ev.jbutton.which);
@@ -302,21 +328,19 @@ PlatformFrameEvents TvPlatform::pollEvents(input::DeviceRegistry& registry, bool
                 input::PhysicalButton::LeftStick,
                 input::PhysicalButton::RightStick,
             };
-            if (ev.jbutton.button < kRawMap.size()) {
-                const auto btn = kRawMap[ev.jbutton.button];
-                registry.setButtonState(devId, btn, pressed);
-                events.wizardEvents.push_back({
-                    devId,
-                    input::PhysicalControl::fromButton(btn),
-                    pressed,
-                    pressed ? 1.0f : 0.0f
-                });
-                if (pressed) {
-                    const UiCommand cmd = uiCommandForGamepadButton(btn);
-                    if (cmd != UiCommand::None) {
-                        events.uiEvents.push_back({ cmd, devId, false });
-                    }
-                }
+            // Always retain the physical button identity; guessed navigation labels can alias.
+            const auto control = input::PhysicalControl::fromRawButton(ev.jbutton.button);
+            registry.setButtonState(devId, control.button, pressed);
+            events.wizardEvents.push_back({devId, control, pressed, pressed ? 1.0f : 0.0f});
+            UiCommand fallback = UiCommand::None;
+            if (rawDevice && ev.jbutton.button < kRawMap.size()) {
+                const auto button = kRawMap[ev.jbutton.button];
+                registry.setButtonState(devId, button, pressed); // Legacy gameplay bindings.
+                fallback = uiCommandForGamepadButton(button);
+            }
+            if (pressed) {
+                const auto command = navigationCommand(devId, control.button, fallback);
+                if (command != UiCommand::None) events.uiEvents.push_back({command, devId, false});
             }
             break;
         }
@@ -344,7 +368,8 @@ PlatformFrameEvents TvPlatform::pollEvents(input::DeviceRegistry& registry, bool
                     isOn ? 1.0f : 0.0f
                 });
                 if (isOn) {
-                    events.uiEvents.push_back({ cmd, devId, false });
+                    const auto command = navigationCommand(devId, btn, cmd);
+                    if (command != UiCommand::None) events.uiEvents.push_back({command, devId, false});
                 }
             };
             handleDir(SDL_HAT_UP, input::PhysicalButton::DPadUp, UiCommand::Up);
@@ -381,6 +406,8 @@ PlatformFrameEvents TvPlatform::pollEvents(input::DeviceRegistry& registry, bool
             }
             const auto devId = static_cast<input::DeviceRuntimeId>(ev.gbutton.which);
             registry.setButtonState(devId, *btnOpt, pressed);
+            const auto identity = registry.findIdentity(devId);
+            const bool remote = identity && identity->kind == input::ControllerKind::TvRemote;
 
             events.wizardEvents.push_back({
                 devId,
@@ -390,9 +417,10 @@ PlatformFrameEvents TvPlatform::pollEvents(input::DeviceRegistry& registry, bool
             });
 
             if (pressed) {
-                const UiCommand cmd = uiCommandForGamepadButton(*btnOpt);
+                const UiCommand cmd = remote ? uiCommandForGamepadButton(*btnOpt) :
+                    navigationCommand(devId, *btnOpt, uiCommandForGamepadButton(*btnOpt));
                 if (cmd != UiCommand::None) {
-                    events.uiEvents.push_back({ cmd, devId, false });
+                    events.uiEvents.push_back({ cmd, devId, remote });
                 }
             }
             break;
@@ -404,6 +432,8 @@ PlatformFrameEvents TvPlatform::pollEvents(input::DeviceRegistry& registry, bool
                 break;
             }
             const auto devId = static_cast<input::DeviceRuntimeId>(ev.gaxis.which);
+            const auto identity = registry.findIdentity(devId);
+            const bool remote = identity && identity->kind == input::ControllerKind::TvRemote;
             const float normalized = std::clamp(
                 static_cast<float>(ev.gaxis.value) / 32767.0f,
                 -1.0f,
@@ -434,14 +464,14 @@ PlatformFrameEvents TvPlatform::pollEvents(input::DeviceRegistry& registry, bool
                     events.uiEvents.push_back({
                         *axisOpt == input::PhysicalAxis::LeftX ? UiCommand::Left : UiCommand::Up,
                         devId,
-                        false
+                        remote
                     });
                 }
                 if (posNow && !high[posIdx]) {
                     events.uiEvents.push_back({
                         *axisOpt == input::PhysicalAxis::LeftX ? UiCommand::Right : UiCommand::Down,
                         devId,
-                        false
+                        remote
                     });
                 }
                 if (std::fabs(normalized) <= 0.30f) {
@@ -562,6 +592,18 @@ PlatformFrameEvents TvPlatform::pollEvents(input::DeviceRegistry& registry, bool
         }
     }
 
+    if (SDL_Window* window = sdlWindow(); window && (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS)) {
+        const auto* keyboard = SDL_GetKeyboardState(nullptr);
+        bool up = keyboard[SDL_SCANCODE_UP], down = keyboard[SDL_SCANCODE_DOWN];
+        for (const auto& [id, pad] : openGamepads_) {
+            (void)id;
+            up |= SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_UP) ||
+                SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY) < -18000;
+            down |= SDL_GetGamepadButton(pad, SDL_GAMEPAD_BUTTON_DPAD_DOWN) ||
+                SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFTY) > 18000;
+        }
+        events.verticalNavigation = up == down ? 0 : up ? -1 : 1;
+    }
     return events;
 }
 
@@ -586,7 +628,7 @@ void TvPlatform::uploadEmulatorFrame(const host::VideoFrame& frame) {
         if (!emulatorTexture_) {
             return;
         }
-        SDL_SetTextureScaleMode(emulatorTexture_, SDL_SCALEMODE_NEAREST);
+        SDL_SetTextureScaleMode(emulatorTexture_, linearFiltering_ ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
         textureWidth_ = frame.width;
         textureHeight_ = frame.height;
     }
@@ -597,6 +639,11 @@ void TvPlatform::uploadEmulatorFrame(const host::VideoFrame& frame) {
         frame.rgbaPixels.data(),
         static_cast<int>(frame.width * 4)
     );
+}
+
+void TvPlatform::setVideoFiltering(bool linear) {
+    linearFiltering_ = linear;
+    if (emulatorTexture_) SDL_SetTextureScaleMode(emulatorTexture_, linear ? SDL_SCALEMODE_LINEAR : SDL_SCALEMODE_NEAREST);
 }
 
 void TvPlatform::renderEmulatorFrame(int dstX, int dstY, int dstW, int dstH) {
@@ -805,7 +852,9 @@ input::DeviceIdentity TvPlatform::buildRawJoystickIdentity(SDL_Joystick* joy, SD
     } else {
         char vidPid[32];
         std::snprintf(vidPid, sizeof(vidPid), "%04x:%04x", identity.vendorId, identity.productId);
-        identity.individualDeviceKey = std::string("rawjoy:") + vidPid + ":" + std::to_string(identity.runtimeId);
+        const char* path = SDL_GetJoystickPath(joy);
+        identity.individualDeviceKey = std::string("rawjoy:") + vidPid + ":" +
+            (path && path[0] ? std::string(path) : std::to_string(identity.runtimeId));
     }
     return identity;
 }
@@ -832,8 +881,9 @@ input::DeviceIdentity TvPlatform::buildDeviceIdentity(SDL_Gamepad* pad, SDL_Joys
     } else {
         char vidPid[32];
         std::snprintf(vidPid, sizeof(vidPid), "%04x:%04x", identity.vendorId, identity.productId);
+        const char* path = SDL_GetGamepadPath(pad);
         identity.individualDeviceKey = identity.controllerTypeKey + ":" + vidPid + ":" +
-            std::to_string(identity.runtimeId);
+            (path && path[0] ? std::string(path) : std::to_string(identity.runtimeId));
     }
     return identity;
 }

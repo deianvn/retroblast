@@ -50,7 +50,7 @@ std::filesystem::path StorageLayout::backupsDir() const {
 
 bool StorageLayout::ensureDirectories(std::string* errorOut) const {
     std::error_code ec;
-    const std::filesystem::path dirs[] = {
+    std::vector<std::filesystem::path> dirs {
         romsDir(adapters::ConsoleId::Nes),
         biosDir(),
         metadataDir(),
@@ -60,6 +60,14 @@ bool StorageLayout::ensureDirectories(std::string* errorOut) const {
         profilesDir(),
         backupsDir(),
     };
+    for (const auto console : {adapters::ConsoleId::Snes, adapters::ConsoleId::Genesis,
+        adapters::ConsoleId::GameBoy, adapters::ConsoleId::GameBoyColor, adapters::ConsoleId::Gba,
+        adapters::ConsoleId::PlayStation, adapters::ConsoleId::N64}) {
+        dirs.push_back(romsDir(console));
+        dirs.push_back(batterySavesDir(console));
+        dirs.push_back(saveStatesDir(console, ""));
+        dirs.push_back(cheatsDir(console));
+    }
     for (const auto& dir : dirs) {
         std::filesystem::create_directories(dir, ec);
         if (ec) {

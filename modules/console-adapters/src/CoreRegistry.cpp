@@ -1,5 +1,6 @@
 #include "retroblast/adapters/CoreRegistry.hpp"
 #include "retroblast/adapters/NesAdapter.hpp"
+#include "retroblast/adapters/StandardConsoleAdapter.hpp"
 
 #include <algorithm>
 #include <array>
@@ -8,25 +9,29 @@
 namespace retroblast::adapters {
 namespace {
 
-constexpr std::array<std::pair<ConsoleId, const char*>, 6> kConsoleKeys { {
+constexpr std::array<std::pair<ConsoleId, const char*>, 8> kConsoleKeys { {
     { ConsoleId::Nes, "nes" },
     { ConsoleId::Snes, "snes" },
     { ConsoleId::Genesis, "genesis" },
     { ConsoleId::N64, "n64" },
     { ConsoleId::PlayStation, "psx" },
     { ConsoleId::Gba, "gba" },
+    { ConsoleId::GameBoy, "gb" },
+    { ConsoleId::GameBoyColor, "gbc" },
 } };
 
-constexpr std::array<std::pair<ConsoleId, const char*>, 6> kConsoleNames { {
+constexpr std::array<std::pair<ConsoleId, const char*>, 8> kConsoleNames { {
     { ConsoleId::Nes, "NES" },
     { ConsoleId::Snes, "SNES" },
     { ConsoleId::Genesis, "Sega Genesis" },
     { ConsoleId::N64, "Nintendo 64" },
     { ConsoleId::PlayStation, "PlayStation" },
     { ConsoleId::Gba, "Game Boy Advance" },
+    { ConsoleId::GameBoy, "Game Boy" },
+    { ConsoleId::GameBoyColor, "Game Boy Color" },
 } };
 
-constexpr std::array<std::pair<ActionId, const char*>, 25> kActionKeys { {
+constexpr std::array<std::pair<ActionId, const char*>, 31> kActionKeys { {
     { ActionId::DPadUp, "dpad_up" },
     { ActionId::DPadDown, "dpad_down" },
     { ActionId::DPadLeft, "dpad_left" },
@@ -52,6 +57,12 @@ constexpr std::array<std::pair<ActionId, const char*>, 25> kActionKeys { {
     { ActionId::CameraDown, "camera_down" },
     { ActionId::CameraLeft, "camera_left" },
     { ActionId::CameraRight, "camera_right" },
+    { ActionId::RightAnalogUp, "right_analog_up" },
+    { ActionId::RightAnalogDown, "right_analog_down" },
+    { ActionId::RightAnalogLeft, "right_analog_left" },
+    { ActionId::RightAnalogRight, "right_analog_right" },
+    { ActionId::L3, "l3" },
+    { ActionId::R3, "r3" },
 } };
 
 } // namespace
@@ -193,7 +204,7 @@ CoreRegistry CoreRegistry::createDefaultPhase0() {
     fceumm.coreId = "fceumm";
     fceumm.displayName = "FCEUmm";
     fceumm.console = ConsoleId::Nes;
-    fceumm.license = "GPLv2";
+    fceumm.license = "GPL-2.0-or-later";
     fceumm.commercialReviewRequired = true;
     fceumm.libraryBaseName = "fceumm_libretro";
     fceumm.supportsStaticLink = true;
@@ -201,6 +212,22 @@ CoreRegistry CoreRegistry::createDefaultPhase0() {
     fceumm.palFps = 50.0069789081886;
     registry.registerCore(std::move(fceumm));
 
+    for (const auto console : {ConsoleId::Snes, ConsoleId::Genesis, ConsoleId::GameBoy,
+         ConsoleId::GameBoyColor, ConsoleId::Gba, ConsoleId::PlayStation, ConsoleId::N64})
+        registry.registerAdapter(std::make_unique<StandardConsoleAdapter>(console));
+    const auto add = [&](ConsoleId console, const char* id, const char* name, const char* library, const char* license) {
+        CoreDescriptor core;
+        core.console = console; core.coreId = id; core.displayName = name;
+        core.libraryBaseName = library; core.license = license; core.supportsStaticLink = false;
+        registry.registerCore(std::move(core));
+    };
+    add(ConsoleId::Snes, "bsnes2014_performance", "bsnes 2014 Performance", "bsnes2014_performance_libretro", "GPL-3.0");
+    add(ConsoleId::Genesis, "blastem", "BlastEm", "blastem_libretro", "GPL-3.0");
+    add(ConsoleId::GameBoy, "mgba-gb", "mGBA", "mgba_libretro", "MPL-2.0");
+    add(ConsoleId::GameBoyColor, "mgba-gbc", "mGBA", "mgba_libretro", "MPL-2.0");
+    add(ConsoleId::Gba, "mgba", "mGBA", "mgba_libretro", "MPL-2.0");
+    add(ConsoleId::PlayStation, "swanstation", "SwanStation", "swanstation_libretro", "GPL-3.0");
+    add(ConsoleId::N64, "parallel_n64", "ParaLLEl N64", "parallel_n64_libretro", "GPL-2.0-or-later");
     return registry;
 }
 

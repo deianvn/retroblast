@@ -11,43 +11,6 @@
 #include <cstdlib>
 #include <string>
 
-namespace {
-
-int listControllersAndExit() {
-    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "1");
-#ifdef SDL_HINT_JOYSTICK_HIDAPI_8BITDO
-    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_8BITDO, "1");
-#endif
-    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS4, "1");
-    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_SWITCH, "1");
-    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_XBOX, "1");
-
-    if (!SDL_Init(SDL_INIT_GAMEPAD | SDL_INIT_JOYSTICK | SDL_INIT_EVENTS)) {
-        std::fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
-        return 1;
-    }
-
-    SDL_PumpEvents();
-    int count = 0;
-    SDL_JoystickID* ids = SDL_GetJoysticks(&count);
-    std::printf("Detected SDL3 controllers: %d\n", count);
-    for (int i = 0; i < count; ++i) {
-        const SDL_JoystickID id = ids[i];
-        const bool isPad = SDL_IsGamepad(id);
-        const char* name = isPad ? SDL_GetGamepadNameForID(id) : SDL_GetJoystickNameForID(id);
-        const Uint16 vid = isPad ? SDL_GetGamepadVendorForID(id) : SDL_GetJoystickVendorForID(id);
-        const Uint16 pid = isPad ? SDL_GetGamepadProductForID(id) : SDL_GetJoystickProductForID(id);
-        std::printf("  [%d] id=%u type=%s VID=%04x PID=%04x name='%s'\n",
-            i, static_cast<unsigned>(id), isPad ? "gamepad" : "raw-joystick",
-            vid, pid, name ? name : "unknown");
-    }
-    SDL_free(ids);
-    SDL_Quit();
-    return 0;
-}
-
-} // namespace
-
 int main(int argc, char** argv) {
     retroblast::frontend::LaunchOptions options;
 
@@ -61,9 +24,7 @@ int main(int argc, char** argv) {
 
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
-        if (arg == "--list-controllers") {
-            return listControllersAndExit();
-        } else if (arg == "--rom" && i + 1 < argc) {
+        if (arg == "--rom" && i + 1 < argc) {
             const std::string value = argv[++i];
             if (value.find("://") != std::string::npos) {
                 options.initialRomUri = value;
@@ -100,6 +61,7 @@ int main(int argc, char** argv) {
             options.dataDirOverride = argv[++i];
         } else if (arg == "--fullscreen") {
             options.fullscreen = true;
+
         } else if (arg == "--hidden") {
             options.hidden = true;
         } else if (arg == "--headless-frames" && i + 1 < argc) {

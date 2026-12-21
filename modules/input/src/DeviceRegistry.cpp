@@ -7,7 +7,7 @@
 namespace retroblast::input {
 namespace {
 
-constexpr std::array<std::pair<PhysicalButton, const char*>, static_cast<std::size_t>(PhysicalButton::Count)> kButtonKeys { {
+constexpr std::array<std::pair<PhysicalButton, const char*>, 17> kButtonKeys { {
     { PhysicalButton::South, "btn_south" },
     { PhysicalButton::East, "btn_east" },
     { PhysicalButton::West, "btn_west" },
@@ -24,6 +24,7 @@ constexpr std::array<std::pair<PhysicalButton, const char*>, static_cast<std::si
     { PhysicalButton::DPadLeft, "btn_dpad_left" },
     { PhysicalButton::DPadRight, "btn_dpad_right" },
     { PhysicalButton::Misc1, "btn_misc1" },
+    { PhysicalButton::Touchpad, "btn_touchpad" },
 } };
 
 constexpr std::array<std::pair<PhysicalAxis, const char*>, static_cast<std::size_t>(PhysicalAxis::Count)> kAxisKeys { {
@@ -45,6 +46,9 @@ bool isPlayStationController(const std::string& typeKey) {
 
 std::string PhysicalControl::toKey() const {
     if (kind == PhysicalControlKind::Button) {
+        if (button >= PhysicalButton::RawFirst && button <= PhysicalButton::RawLast) {
+            return "raw_btn_" + std::to_string(static_cast<unsigned>(button) - static_cast<unsigned>(PhysicalButton::RawFirst));
+        }
         for (const auto& [btn, key] : kButtonKeys) {
             if (btn == button) {
                 return key;
@@ -61,6 +65,13 @@ std::string PhysicalControl::toKey() const {
 }
 
 std::optional<PhysicalControl> PhysicalControl::fromKey(const std::string& key) {
+    if (key.starts_with("raw_btn_")) {
+        const auto digits = key.substr(8);
+        if (digits.empty() || digits.size() > 3 || !std::all_of(digits.begin(), digits.end(),
+                [](char c) { return c >= '0' && c <= '9'; })) return std::nullopt;
+        const auto index = std::stoul(digits);
+        return index <= 255 ? std::optional {fromRawButton(static_cast<std::uint8_t>(index))} : std::nullopt;
+    }
     for (const auto& [btn, name] : kButtonKeys) {
         if (key == name) {
             return PhysicalControl::fromButton(btn);
@@ -81,6 +92,9 @@ std::optional<PhysicalControl> PhysicalControl::fromKey(const std::string& key) 
 std::string PhysicalControl::displayLabel(const std::string& controllerTypeKey) const {
     const bool ps = isPlayStationController(controllerTypeKey);
     if (kind == PhysicalControlKind::Button) {
+        if (button >= PhysicalButton::RawFirst && button <= PhysicalButton::RawLast) {
+            return "Button " + std::to_string(static_cast<unsigned>(button) - static_cast<unsigned>(PhysicalButton::RawFirst) + 1);
+        }
         switch (button) {
         case PhysicalButton::South: return ps ? "Cross" : "A";
         case PhysicalButton::East: return ps ? "Circle" : "B";
@@ -97,8 +111,9 @@ std::string PhysicalControl::displayLabel(const std::string& controllerTypeKey) 
         case PhysicalButton::DPadDown: return "D-Pad Down";
         case PhysicalButton::DPadLeft: return "D-Pad Left";
         case PhysicalButton::DPadRight: return "D-Pad Right";
-        case PhysicalButton::Misc1: return "Misc";
-        case PhysicalButton::Count: break;
+        case PhysicalButton::Misc1: return controllerTypeKey == "switch_pro" ? "Capture" : "Misc";
+        case PhysicalButton::Touchpad: return "Touchpad";
+        default: break;
         }
         return "Unknown";
     }

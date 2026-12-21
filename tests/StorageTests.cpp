@@ -1,4 +1,6 @@
 #include "TestHarness.hpp"
+#include "ZipTestHelpers.hpp"
+#include "retroblast/storage/RomContent.hpp"
 
 #include "retroblast/adapters/NesAdapter.hpp"
 #include "retroblast/storage/AtomicFile.hpp"
@@ -7,6 +9,7 @@
 #include "retroblast/storage/ProfileStore.hpp"
 #include "retroblast/storage/RomIdentity.hpp"
 #include "retroblast/storage/SaveManager.hpp"
+#include "retroblast/storage/EmulatorSettings.hpp"
 #include "retroblast/storage/StorageLayout.hpp"
 
 #include <kitfs/kitfs.hpp>
@@ -62,6 +65,7 @@ public:
     void disconnect(const std::string& key) override { connected_.erase(key); }
     bool isConnected(const std::string& key) const override { return connected_.count(key) > 0; }
 
+    int readCount {0};
     void addDir(std::string path) { dirs_.insert(std::move(path)); }
     void addFile(std::string path, std::vector<std::uint8_t> data) {
         files_[std::move(path)] = std::move(data);
@@ -117,6 +121,7 @@ public:
         const kitfs::Uri& target,
         const std::optional<kitfs::Credentials>&
     ) override {
+        ++readCount;
         const auto it = files_.find(target.path());
         if (it == files_.end()) {
             return kitfs::Error::make(kitfs::ErrorCode::NotFound, "Not found");
@@ -190,6 +195,9 @@ void testSaveSeparationVisualStatesAndTvosEvictionRecovery() {
     LibraryIndex index(layout);
     RB_REQUIRE(index.scanConsole(ConsoleId::Nes, nes, saves) == 1, "Auto-scan discovers NES ROM without playlist");
 
+    auto resolvedGame = index.gamesForConsole(ConsoleId::Nes)[0];
+    RB_REQUIRE(identifyNesRomFile(romPath, resolvedGame.identity), "Identify selected ROM before saving");
+    index.upsertGame(resolvedGame);
     const auto games = index.gamesForConsole(ConsoleId::Nes);
     RB_REQUIRE(games.size() == 1, "One NES game indexed");
     const auto& game = games[0];
@@ -250,10 +258,26 @@ void testSaveSeparationVisualStatesAndTvosEvictionRecovery() {
     auto prof = MappingProfile::createDefaultForConsole(ConsoleId::Nes, "dualshock4");
     prof.individualDeviceKey = "dualshock4:SN-001";
     prof.turboSpeed = TurboSpeed::VeryFast;
+    prof.analogDpadEnabled = true;
+    prof.menuShortcut = {PhysicalButton::LeftStick, PhysicalButton::RightStick};
+    prof.bindings[ActionId::Select] = PhysicalControl::fromRawButton(8);
+    prof.bindings[ActionId::Start] = PhysicalControl::fromRawButton(9);
+    prof.bindings[ActionId::AnalogLeft] = PhysicalControl::fromAxis(PhysicalAxis::RightX, false);
     RB_REQUIRE(profStore.saveProfiles({ prof }), "Save controller profiles");
     const auto reloadedProfs = profStore.loadProfiles();
     RB_REQUIRE(reloadedProfs.size() == 1 && reloadedProfs[0].turboSpeed == TurboSpeed::VeryFast,
         "Reloaded controller profiles match");
+    RB_REQUIRE(reloadedProfs[0].menuShortcut == prof.menuShortcut &&
+        reloadedProfs[0].bindingFor(ActionId::Select) == prof.bindingFor(ActionId::Select) &&
+        reloadedProfs[0].bindingFor(ActionId::Start) == prof.bindingFor(ActionId::Start),
+        "Menu combination and distinct raw stick-click mappings survive restart");
+    RB_REQUIRE(reloadedProfs[0].analogDpadEnabled &&
+        reloadedProfs[0].bindingFor(ActionId::AnalogLeft) == prof.bindingFor(ActionId::AnalogLeft),
+        "Analog opt-in and chosen stick survive restart");
+    RB_REQUIRE(writeTextAtomic(layout.profilesDir() / "controller_profiles.rbcfg",
+        "RBPROFILES_V1\nnes|generic_gamepad|||0.2|1|0.5|1|dpad_up=button:dpad_up\n"), "Write legacy profile");
+    const auto legacy = profStore.loadProfiles();
+    RB_REQUIRE(legacy.size() == 1 && !legacy[0].analogDpadEnabled && legacy[0].menuShortcut.empty(), "Legacy profiles default to opt-out");
 
     std::filesystem::remove_all(root);
 }
@@ -333,7 +357,8 @@ void testCoreStorageConfigAndPerCoreKitfsScanning() {
     );
     RB_REQUIRE(scanNestopia.succeeded && scanNestopia.scannedCount == 1, "Nestopia remote folder scanned 1 ROM");
 
-    const auto fceGames = index.gamesForCore(ConsoleId::Nes, "fceumm", true);
+    RB_REQUIRE(mockFtp->readCount == 0, "Directory scans never open or download ROM contents");
+    auto fceGames = index.gamesForCore(ConsoleId::Nes, "fceumm", true);
     const auto nestGames = index.gamesForCore(ConsoleId::Nes, "nestopia", false);
     RB_REQUIRE(fceGames.size() == 1 && fceGames[0].title() == "Alpha", "FCEUmm game isolated");
     RB_REQUIRE(nestGames.size() == 1 && nestGames[0].identity.detectedRegion == Region::Pal, "Remote PAL ROM identified");
@@ -344,6 +369,13 @@ void testCoreStorageConfigAndPerCoreKitfsScanning() {
             nestGames[0].identity.filePath.empty(),
         "Remote ROM keeps canonical KitFS URI and empty local filePath"
     );
+
+    RB_REQUIRE(fceGames[0].identity.contentSha256.empty() && nestGames[0].identity.contentSha256.empty(),
+        "Listing defers ROM identification until launch");
+    auto openedAlpha = fceGames[0];
+    RB_REQUIRE(identifyNesRomFile(fceummDirA / "sub" / "Alpha.nes", openedAlpha.identity), "Identify selected Alpha");
+    index.upsertGame(openedAlpha);
+    fceGames = index.gamesForCore(ConsoleId::Nes, "fceumm", true);
 
     // Mark Alpha as favourite & custom title, then switch fceumm to dirB (contains same SHA-256 ROM + Beta).
     index.setFavourite(fceGames[0].identity.gameId, true);
@@ -360,6 +392,10 @@ void testCoreStorageConfigAndPerCoreKitfsScanning() {
         index.gamesForCore(ConsoleId::Nes, "nestopia", false).size() == 1,
         "Replacing fceumm folder must NOT delete nestopia games"
     );
+    LibraryGameEntry renamedAlpha;
+    renamedAlpha.coreId = "fceumm";
+    RB_REQUIRE(identifyNesRomFile(fceummDirB / "AlphaRenamed.nes", renamedAlpha.identity), "Identify selected renamed ROM");
+    index.upsertGame(renamedAlpha);
     const auto updatedFce = index.gamesForCore(ConsoleId::Nes, "fceumm", true);
     RB_REQUIRE(updatedFce.size() == 2, "FCEUmm now has 2 games");
     bool preservedAlpha = false;
@@ -389,7 +425,162 @@ void testCoreStorageConfigAndPerCoreKitfsScanning() {
     std::filesystem::remove_all(root);
 }
 
+void testRollingSaveHistoryAndEmulatorSettings() {
+    const auto root = std::filesystem::temp_directory_path() / "retroblast_rolling_history";
+    std::filesystem::remove_all(root);
+    const auto layout = StorageLayout::fromSingleRoot(root);
+    RB_REQUIRE(layout.ensureDirectories(), "Create rolling history layout");
+    SaveManager saves(layout);
+    SaveStateRecord record;
+    record.metadata.gameId = "history_game";
+    record.metadata.coreId = "fceumm";
+    record.metadata.romSha256 = "rom";
+    record.metadata.timestampUnix = 1000;
+    for (int i = 0; i < 25; ++i) {
+        record.coreState = {static_cast<std::uint8_t>(i)};
+        const auto id = saves.appendSaveState(ConsoleId::Nes, record);
+        RB_REQUIRE(id && *id == i, "Each save receives a fresh entry ID");
+    }
+    auto entries = saves.listSaveStateSlots(ConsoleId::Nes, "history_game");
+    RB_REQUIRE(entries.size() == 20 && entries.front().slotIndex == 24 && entries.back().slotIndex == 5,
+        "Default retains latest twenty entries, newest first even within one second");
+    RB_REQUIRE(!std::filesystem::exists(saves.saveStatePath(ConsoleId::Nes, "history_game", 0)), "Oldest entry removed");
+    RB_REQUIRE(saves.readSaveState(ConsoleId::Nes, "history_game", 24, "fceumm", "rom")->coreState[0] == 24,
+        "Latest payload is preserved");
+    record.metadata.timestampUnix = 10; // Clock moved backward; a new save must still remain newest.
+    record.coreState = {25};
+    RB_REQUIRE(saves.appendSaveState(ConsoleId::Nes, record, 3).has_value(), "Append with lower limit");
+    entries = saves.listSaveStateSlots(ConsoleId::Nes, "history_game");
+    RB_REQUIRE(entries.size() == 3 && entries.front().slotIndex == 25 && entries.back().slotIndex == 23,
+        "Configured retention applies without overwriting existing entries");
+    const auto corrupt = saves.saveStatePath(ConsoleId::Nes, "history_game", 26);
+    RB_REQUIRE(writeTextAtomic(corrupt, "corrupt"), "Write interrupted/corrupt state");
+    const auto next = saves.appendSaveState(ConsoleId::Nes, record, 3);
+    RB_REQUIRE(next && *next == 27, "Fresh saves do not overwrite even a corrupt entry");
+    record.metadata.gameId = "another_game";
+    for (int i = 0; i < 3; ++i) RB_REQUIRE(saves.appendSaveState(ConsoleId::Nes, record, 3).has_value(), "Save other game");
+    for (int i = 0; i < 3; ++i) RB_REQUIRE(saves.appendSaveState(ConsoleId::Snes, record, 3).has_value(), "Save other emulator");
+    RB_REQUIRE(saves.pruneConsoleSaveStates(ConsoleId::Nes, 1), "Apply changed limit to all games for one emulator");
+    RB_REQUIRE(saves.listSaveStateSlots(ConsoleId::Nes, "another_game").size() == 1 &&
+        saves.listSaveStateSlots(ConsoleId::Nes, "history_game").size() == 1 &&
+        saves.listSaveStateSlots(ConsoleId::Snes, "another_game").size() == 3,
+        "Retention applies per game and leaves other emulators alone");
+    record.metadata.coreId.clear();
+    RB_REQUIRE(!saves.appendSaveState(ConsoleId::Nes, record, 1), "Reject failed save");
+    RB_REQUIRE(saves.listSaveStateSlots(ConsoleId::Nes, "another_game").size() == 1, "Failed saves do not prune history");
+    EmulatorSettings settings(layout);
+    RB_REQUIRE(settings.saveLimit(ConsoleId::Nes) == 20 && settings.saveLimit(ConsoleId::Snes) == 20, "Default limit is twenty");
+    settings.setSaveLimit(ConsoleId::Nes, 3);
+    settings.setSaveLimit(ConsoleId::Snes, 40);
+    RB_REQUIRE(settings.save(), "Persist per-emulator settings");
+    EmulatorSettings restarted(layout);
+    RB_REQUIRE(restarted.load() && restarted.saveLimit(ConsoleId::Nes) == 3 && restarted.saveLimit(ConsoleId::Snes) == 40,
+        "Per-emulator limits survive restart");
+    ProfileStore profiles(layout);
+    const NavigationProfile nav {"pad", "unique_pad", PhysicalButton::LeftStick, PhysicalButton::RightStick};
+    RB_REQUIRE(profiles.saveNavigationProfiles({nav}), "Persist independent navigation settings");
+    const auto navigation = profiles.loadNavigationProfiles();
+    RB_REQUIRE(navigation.size() == 1 && navigation[0].ok == nav.ok && navigation[0].back == nav.back,
+        "Navigation buttons survive restart");
+    RB_REQUIRE(profiles.loadProfiles().empty(), "Navigation does not create gameplay profiles");
+    std::filesystem::remove_all(root);
+}
+
+void testZipAndDirectSourceRomLoading() {
+    const auto root = std::filesystem::temp_directory_path() / "retroblast_zip_loading";
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root);
+    kitfs::FileSystem fs;
+    const auto rom = makeSyntheticInesRom(false, true, 0x56);
+    const auto plain = root / "Source.nes";
+    RB_REQUIRE(writeFileAtomic(plain, rom.data(), rom.size()), "Write source ROM");
+    const auto source = fs.resource(kitfs::Uri::fromLocalPath(plain));
+    auto direct = prepareRomResource(source, ConsoleId::Nes);
+    RB_REQUIRE(direct.ok() && direct->bytes == rom && direct->path() == plain && !direct->source && !direct->extraction,
+        "Plain ROM reads original source into memory with no copy");
+    auto directFile = prepareRomResource(source, ConsoleId::Nes, {}, true);
+    RB_REQUIRE(directFile.ok() && directFile->path() == plain && directFile->source && !directFile->extraction,
+        "File-required local cores use the original file");
+    const auto identity = identifyPreparedRom(*direct, source, ConsoleId::Nes);
+    for (bool deflated : {false, true}) {
+        const auto zip = retroblast::test::makeZip({
+            {"__MACOSX/._Source.nes", {0}, false}, {"readme.txt", {'h', 'i'}, false},
+            {"nested/Game.NES", rom, deflated}});
+        const auto path = root / (deflated ? "Deflated.ZIP" : "Stored.zip");
+        RB_REQUIRE(writeFileAtomic(path, zip.data(), zip.size()), "Write ZIP");
+        const auto resource = fs.resource(kitfs::Uri::fromLocalPath(path));
+        auto archive = openRomArchive(resource, ConsoleId::Nes);
+        RB_REQUIRE(archive.ok() && (*archive)->members == std::vector<std::string>({"nested/Game.NES"}),
+            "ZIP lists supported ROMs, skips metadata and recognizes uppercase extension");
+        auto prepared = prepareRomResource(resource, ConsoleId::Nes, {}, false, *archive);
+        RB_REQUIRE(prepared.ok() && prepared->bytes == rom && prepared->archiveMember == "nested/Game.NES" &&
+            !prepared->extraction && !prepared->source, "Stored and deflated ZIP ROMs decompress entirely into RAM");
+        const auto zippedIdentity = identifyPreparedRom(*prepared, resource, ConsoleId::Nes);
+        RB_REQUIRE(zippedIdentity.gameId == identity.gameId && zippedIdentity.contentSha256 == identity.contentSha256 &&
+            zippedIdentity.resourceUri == resource.uriString() && zippedIdentity.archiveMember == "nested/Game.NES",
+            "Zipped ROM keeps source and member while sharing saves with the plain ROM");
+        RomIdentity fromFile;
+        RB_REQUIRE(identifyNesRomFile(path, fromFile) && fromFile.gameId == identity.gameId,
+            "File identity helper supports ZIPs");
+        std::filesystem::path temporary;
+        {
+            auto file = prepareRomResource(resource, ConsoleId::Nes, {}, true, *archive);
+            RB_REQUIRE(file.ok() && file->extraction && std::filesystem::is_regular_file(file->path()),
+                "File-required ZIP core gets a temporary extracted file");
+            temporary = file->path();
+            std::vector<std::uint8_t> extracted;
+            RB_REQUIRE(readFileBytes(temporary, extracted) && extracted == rom, "Temporary extraction contains selected ROM");
+        }
+        RB_REQUIRE(!std::filesystem::exists(temporary.parent_path()), "Temporary extracted directory is removed after use");
+    }
+    auto remote = std::make_shared<MockRemoteRomBackend>();
+    remote->addDir("/");
+    remote->addFile("/Game.nes", rom);
+    remote->addFile("/Collection.zip", retroblast::test::makeZip({{"B.nes", rom, false}, {"A.nes", rom, true}}));
+    fs.registerBackend("ftp", remote);
+    auto remoteRom = fs.resolve("ftp://nas.test/Game.nes");
+    RB_REQUIRE(remoteRom.ok(), "Resolve remote ROM");
+    auto memory = prepareRomResource(*remoteRom, ConsoleId::Nes);
+    RB_REQUIRE(memory.ok() && memory->bytes == rom && remote->readCount == 1 && !memory->source && !memory->extraction,
+        "Remote source is read once directly into RAM without materializing a file");
+    auto collection = fs.resolve("ftp://nas.test/Collection.zip");
+    auto archive = openRomArchive(*collection, ConsoleId::Nes);
+    RB_REQUIRE(archive.ok() && (*archive)->members == std::vector<std::string>({"A.nes", "B.nes"}), "Multiple ROMs listed alphabetically");
+    RB_REQUIRE(!prepareRomResource(*collection, ConsoleId::Nes, {}, false, *archive), "Multiple-ROM ZIP requires game selection");
+    auto selected = prepareRomResource(*collection, ConsoleId::Nes, "B.nes", false, *archive);
+    RB_REQUIRE(selected.ok() && selected->bytes == rom && remote->readCount == 2,
+        "Selected ZIP game uses cached archive without another network download");
+    RB_REQUIRE(!prepareRomResource(*collection, ConsoleId::Nes, "Missing.nes", false, *archive), "Missing ZIP member rejected");
+    RomIdentity selectedIdentity = identifyPreparedRom(*selected, *collection, ConsoleId::Nes);
+    const auto layout = StorageLayout::fromSingleRoot(root / "data");
+    LibraryIndex index(layout);
+    LibraryGameEntry entry;
+    entry.identity = selectedIdentity;
+    entry.coreId = "fceumm";
+    index.upsertGame(entry);
+    RB_REQUIRE(index.saveIndex(), "Persist ZIP identity");
+    LibraryIndex reloaded(layout);
+    RB_REQUIRE(reloaded.loadIndex() && reloaded.gamesForConsole(ConsoleId::Nes)[0].identity.archiveMember == "B.nes",
+        "Selected archive member persists across app restart");
+    auto rejected = [&](std::vector<std::uint8_t> bytes) {
+        remote->addFile("/Invalid.zip", std::move(bytes));
+        auto resource = fs.resolve("ftp://nas.test/Invalid.zip");
+        return !prepareRomResource(*resource, ConsoleId::Nes);
+    };
+    RB_REQUIRE(rejected({0, 1, 2}), "Truncated ZIP rejected");
+    RB_REQUIRE(rejected(retroblast::test::makeZip({{"../Escape.nes", rom, false}})), "Unsafe ZIP member rejected");
+    auto corrupt = retroblast::test::makeZip({{"Game.nes", rom, false}});
+    corrupt[30 + std::string("Game.nes").size() + 16] ^= 0xFF;
+    RB_REQUIRE(rejected(corrupt), "Corrupted stored payload rejected by checksum");
+    corrupt = retroblast::test::makeZip({{"Game.nes", rom, true}});
+    corrupt[30 + std::string("Game.nes").size()] ^= 0xFF;
+    RB_REQUIRE(rejected(corrupt), "Corrupted deflated payload rejected");
+    std::filesystem::remove_all(root);
+}
+
 void runAll() {
+    testZipAndDirectSourceRomLoading();
+    testRollingSaveHistoryAndEmulatorSettings();
     testSha256AndRomIdentity();
     testSaveSeparationVisualStatesAndTvosEvictionRecovery();
     testCoreStorageConfigAndPerCoreKitfsScanning();

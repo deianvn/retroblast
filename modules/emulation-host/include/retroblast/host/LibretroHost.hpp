@@ -17,9 +17,13 @@
 #include <unordered_map>
 #include <vector>
 
+namespace kitfs { class FileSystem; class Resource; }
+
 namespace retroblast::host {
+class CoreFileSystem;
 
 struct HostConfig {
+    kitfs::FileSystem* fileSystem { nullptr };
     std::string systemDirectory;
     std::string saveDirectory;
     adapters::Region preferredRegion { adapters::Region::Auto };
@@ -34,6 +38,15 @@ struct CoreTimingInfo {
     unsigned baseHeight { 240 };
     float aspectRatio { 4.0f / 3.0f };
     adapters::Region detectedRegion { adapters::Region::Ntsc };
+};
+
+struct CoreOptionInfo {
+    std::string key;
+    std::string label;
+    std::string description;
+    std::string category;
+    std::vector<std::pair<std::string, std::string>> values; // value, display label
+    std::string currentValue;
 };
 
 struct InputCallbacks {
@@ -67,6 +80,8 @@ public:
         std::string* errorOut = nullptr
     );
 
+    std::optional<std::string> resourcePath(const kitfs::Resource& resource);
+    bool requiresContentFile(const std::string& filename) const;
     bool loadRom(
         const std::string& romPath,
         const std::vector<std::uint8_t>& romBytes,
@@ -98,6 +113,7 @@ public:
     std::vector<std::uint8_t> readSaveRam() const;
     bool writeSaveRam(const std::vector<std::uint8_t>& ram);
 
+    std::vector<CoreOptionInfo> coreOptionDefinitions() const;
     void setCoreOption(const std::string& key, const std::string& value);
     void setControllerPortDevice(unsigned port, unsigned device);
 
@@ -143,7 +159,11 @@ private:
     const adapters::ConsoleAdapter* adapter_ { nullptr };
     adapters::CoreDescriptor coreDescriptor_ {};
     HostConfig config_ {};
+    std::unique_ptr<CoreFileSystem> fileSystemBridge_;
+    bool vfsNegotiated_ { false };
     std::unordered_map<std::string, std::string> coreOptions_;
+    std::vector<CoreOptionInfo> optionDefinitions_;
+    std::unordered_map<std::string, bool> contentFileOverrides_;
     bool optionsDirty_ { false };
 
     retro_system_info systemInfo_ {};

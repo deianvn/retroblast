@@ -77,48 +77,9 @@ std::size_t LibraryIndex::scanConsole(
     const adapters::ConsoleAdapter& adapter,
     const SaveManager& saves
 ) {
-    const auto romDir = layout_.romsDir(console);
-    std::error_code ec;
-    if (!std::filesystem::exists(romDir, ec)) {
-        return 0;
-    }
-
-    std::size_t addedOrUpdated = 0;
-    for (const auto& file : std::filesystem::recursive_directory_iterator(romDir, ec)) {
-        if (!file.is_regular_file()) {
-            continue;
-        }
-        const std::string ext = file.path().extension().string();
-        if (!adapter.supportsExtension(ext)) {
-            continue;
-        }
-        RomIdentity id;
-        if (console == adapters::ConsoleId::Nes) {
-            if (!identifyNesRomFile(file.path(), id, nullptr)) {
-                continue;
-            }
-        } else {
-            std::vector<std::uint8_t> bytes;
-            if (!readFileBytes(file.path(), bytes)) {
-                continue;
-            }
-            id.console = console;
-            id.filePath = file.path();
-            id.displayTitle = file.path().stem().string();
-            id.sizeBytes = bytes.size();
-            id.contentSha256 = sha256Hex(bytes);
-            id.gameId = id.contentSha256.substr(0, 16);
-        }
-
-        LibraryGameEntry entry;
-        entry.identity = std::move(id);
-        entry.coreId = adapter.profile().defaultCoreId;
-        entry.resumeAvailable = saves.hasAnySaveState(console, entry.identity.gameId);
-        entry.fileAvailable = true;
-        upsertGame(std::move(entry));
-        ++addedOrUpdated;
-    }
-    return addedOrUpdated;
+    kitfs::FileSystem fs;
+    return scanCoreFolder(fs, console, adapter.profile().defaultCoreId, layout_.romsDir(console).string(),
+        adapter, saves, false, 64).scannedCount;
 }
 
 LibraryScanResult LibraryIndex::scanCoreFolder(
@@ -146,40 +107,11 @@ LibraryScanResult LibraryIndex::scanCoreFolder(
         return result;
     }
 
-    struct SavedMeta {
-        std::string customTitle;
-        bool favourite { false };
-        std::int64_t lastPlayedUnix { 0 };
-        bool resumeAvailable { false };
-    };
-    std::unordered_map<std::string, SavedMeta> preservedMeta;
-
     if (replaceExistingForCore) {
-        const bool isDefaultCore = (coreId == adapter.profile().defaultCoreId);
-        auto shouldRemove = [&](const LibraryGameEntry& e) {
-            if (e.identity.console != console) {
-                return false;
-            }
-            if (e.coreId == coreId) {
-                return true;
-            }
-            return isDefaultCore && e.coreId.empty();
-        };
-
-        for (const auto& e : entries_) {
-            if (shouldRemove(e)) {
-                preservedMeta[e.identity.gameId] = {
-                    e.customTitle,
-                    e.favourite,
-                    e.lastPlayedUnix,
-                    e.resumeAvailable
-                };
-            }
+        for (auto& entry : entries_) {
+            if (entry.identity.console == console && (entry.coreId == coreId ||
+                (entry.coreId.empty() && coreId == adapter.profile().defaultCoreId))) entry.listed = false;
         }
-        entries_.erase(
-            std::remove_if(entries_.begin(), entries_.end(), shouldRemove),
-            entries_.end()
-        );
     }
 
     std::function<void(const std::vector<kitfs::Entry>&, int)> walkEntries;
@@ -210,27 +142,26 @@ LibraryScanResult LibraryIndex::scanCoreFolder(
                 continue;
             }
 
-            RomIdentity id;
-            if (!identifyRomResource(fs.resource(*itemUri), console, id, nullptr)) {
-                continue;
+            const auto resource = fs.resource(*itemUri);
+            std::vector<LibraryGameEntry> known;
+            for (const auto& entry : entries_) {
+                if (entry.identity.console == console && entry.identity.effectiveUri() == resource.uriString() &&
+                    (entry.coreId == coreId || (entry.coreId.empty() && coreId == adapter.profile().defaultCoreId))) known.push_back(entry);
             }
-
-            LibraryGameEntry gameEntry;
-            gameEntry.identity = std::move(id);
-            gameEntry.coreId = coreId;
-            gameEntry.resumeAvailable = saves.hasAnySaveState(console, gameEntry.identity.gameId);
-            gameEntry.fileAvailable = true;
-
-            if (const auto metaIt = preservedMeta.find(gameEntry.identity.gameId);
-                metaIt != preservedMeta.end()) {
-                gameEntry.customTitle = metaIt->second.customTitle;
-                gameEntry.favourite = metaIt->second.favourite;
-                gameEntry.lastPlayedUnix = metaIt->second.lastPlayedUnix;
-                gameEntry.resumeAvailable = gameEntry.resumeAvailable || metaIt->second.resumeAvailable;
+            if (known.empty()) {
+                LibraryGameEntry entry;
+                entry.identity = describeRomResource(resource, console, item.size);
+                entry.coreId = coreId;
+                known.push_back(std::move(entry));
             }
-
-            upsertGame(std::move(gameEntry));
-            ++result.scannedCount;
+            for (auto& entry : known) {
+                entry.coreId = coreId;
+                entry.listed = true;
+                entry.fileAvailable = true;
+                entry.resumeAvailable = saves.hasAnySaveState(console, entry.identity.gameId);
+                upsertGame(std::move(entry));
+                ++result.scannedCount;
+            }
         }
     };
 
@@ -242,20 +173,14 @@ LibraryScanResult LibraryIndex::scanCoreFolder(
 std::size_t LibraryIndex::verifyFilesAndFlagEvicted(kitfs::FileSystem* fs) {
     std::size_t evictedCount = 0;
     std::error_code ec;
+    (void)fs;
     for (auto& entry : entries_) {
+        if (!entry.listed) continue;
         const std::string uriStr = entry.identity.effectiveUri();
         if (auto parsed = kitfs::Uri::parse(uriStr); parsed.ok()) {
             if (parsed->isRemote()) {
-                // Only verify remote files when a live KitFS session is already connected;
-                // never falsely mark offline/auth-gated remote shares as evicted.
-                if (fs != nullptr && fs->connectionState(*parsed) == kitfs::ConnectionState::Connected) {
-                    auto existsRes = fs->exists(*parsed);
-                    if (existsRes.ok()) {
-                        entry.fileAvailable = existsRes.value();
-                    }
-                } else {
-                    entry.fileAvailable = true;
-                }
+                // Directory listings provide availability; avoid an extra network request per ROM.
+                entry.fileAvailable = true;
             } else {
                 const auto localPath = parsed->toLocalPath();
                 entry.fileAvailable = localPath.has_value() &&
@@ -274,19 +199,30 @@ std::size_t LibraryIndex::verifyFilesAndFlagEvicted(kitfs::FileSystem* fs) {
 }
 
 void LibraryIndex::upsertGame(LibraryGameEntry entry) {
+    auto compatible = [&](const auto& old) {
+        return old.identity.console == entry.identity.console &&
+            (old.coreId == entry.coreId || old.coreId.empty() || entry.coreId.empty());
+    };
+    std::erase_if(entries_, [&](const auto& old) {
+        const bool sameSource = old.identity.effectiveUri() == entry.identity.effectiveUri() &&
+            (old.identity.archiveMember == entry.identity.archiveMember ||
+                (old.identity.archiveMember.empty() && old.identity.contentSha256.empty()));
+        if (!compatible(old) || !sameSource || old.identity.gameId == entry.identity.gameId) return false;
+        entry.favourite = entry.favourite || old.favourite;
+        if (entry.customTitle.empty()) entry.customTitle = old.customTitle;
+        entry.lastPlayedUnix = std::max(entry.lastPlayedUnix, old.lastPlayedUnix);
+        return true;
+    });
     for (auto& existing : entries_) {
-        const bool sameCore = (existing.coreId == entry.coreId) ||
-            existing.coreId.empty() || entry.coreId.empty();
-        if (existing.identity.gameId == entry.identity.gameId &&
-            existing.identity.console == entry.identity.console &&
-            sameCore) {
-            // Preserve user favourites, custom title, and play history across rescans.
+        if (compatible(existing) && existing.identity.gameId == entry.identity.gameId) {
             existing.identity = std::move(entry.identity);
-            if (!entry.coreId.empty()) {
-                existing.coreId = std::move(entry.coreId);
-            }
+            if (!entry.coreId.empty()) existing.coreId = std::move(entry.coreId);
+            existing.listed = entry.listed;
             existing.fileAvailable = entry.fileAvailable;
             existing.resumeAvailable = existing.resumeAvailable || entry.resumeAvailable;
+            existing.favourite = existing.favourite || entry.favourite;
+            if (existing.customTitle.empty()) existing.customTitle = std::move(entry.customTitle);
+            existing.lastPlayedUnix = std::max(existing.lastPlayedUnix, entry.lastPlayedUnix);
             return;
         }
     }
@@ -327,7 +263,7 @@ bool LibraryIndex::recordPlayed(const std::string& gameId, std::int64_t timestam
 std::vector<LibraryGameEntry> LibraryIndex::gamesForConsole(adapters::ConsoleId console) const {
     std::vector<LibraryGameEntry> result;
     for (const auto& e : entries_) {
-        if (e.identity.console == console) {
+        if (e.listed && e.identity.console == console) {
             result.push_back(e);
         }
     }
@@ -344,7 +280,7 @@ std::vector<LibraryGameEntry> LibraryIndex::gamesForCore(
 ) const {
     std::vector<LibraryGameEntry> result;
     for (const auto& e : entries_) {
-        if (e.identity.console != console) {
+        if (!e.listed || e.identity.console != console) {
             continue;
         }
         if (e.coreId == coreId || (includeLegacyUnassigned && e.coreId.empty())) {
@@ -360,7 +296,7 @@ std::vector<LibraryGameEntry> LibraryIndex::gamesForCore(
 std::vector<LibraryGameEntry> LibraryIndex::favouritesForConsole(adapters::ConsoleId console) const {
     std::vector<LibraryGameEntry> result;
     for (const auto& e : entries_) {
-        if (e.identity.console == console && e.favourite) {
+        if (e.listed && e.identity.console == console && e.favourite) {
             result.push_back(e);
         }
     }
@@ -373,7 +309,7 @@ std::vector<LibraryGameEntry> LibraryIndex::favouritesForConsole(adapters::Conso
 std::vector<LibraryGameEntry> LibraryIndex::recentForConsole(adapters::ConsoleId console) const {
     std::vector<LibraryGameEntry> result;
     for (const auto& e : entries_) {
-        if (e.identity.console == console && e.lastPlayedUnix > 0) {
+        if (e.listed && e.identity.console == console && e.lastPlayedUnix > 0) {
             result.push_back(e);
         }
     }
@@ -386,7 +322,7 @@ std::vector<LibraryGameEntry> LibraryIndex::recentForConsole(adapters::ConsoleId
 std::vector<LibraryGameEntry> LibraryIndex::evictedGames() const {
     std::vector<LibraryGameEntry> result;
     for (const auto& e : entries_) {
-        if (!e.fileAvailable) {
+        if (e.listed && !e.fileAvailable) {
             result.push_back(e);
         }
     }
@@ -409,7 +345,7 @@ bool LibraryIndex::saveIndex(std::string* errorOut) const {
             << (e.resumeAvailable ? "1" : "0") << '|'
             << (e.fileAvailable ? "1" : "0") << '|'
             << escapeField(e.identity.effectiveUri()) << '|'
-            << escapeField(e.coreId) << '\n';
+            << escapeField(e.coreId) << '|' << escapeField(e.identity.archiveMember) << '|' << (e.listed ? "1" : "0") << '\n';
     }
     return writeTextAtomic(layout_.metadataDir() / "library_index.rbidx", out.str(), errorOut);
 }
@@ -466,6 +402,8 @@ bool LibraryIndex::loadIndex(std::string* errorOut) {
         if (isV2 && cols.size() >= 13) {
             e.identity.resourceUri = unescapeField(cols[11]);
             e.coreId = unescapeField(cols[12]);
+            if (cols.size() > 13) e.identity.archiveMember = unescapeField(cols[13]);
+            if (cols.size() > 14) e.listed = cols[14] == "1";
         } else if (!e.identity.filePath.empty()) {
             e.identity.resourceUri = kitfs::Uri::fromLocalPath(e.identity.filePath).toString(false);
         }

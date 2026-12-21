@@ -4,6 +4,7 @@
 #include "retroblast/input/MappingProfile.hpp"
 
 #include <optional>
+#include <chrono>
 #include <string>
 #include <vector>
 
@@ -12,11 +13,14 @@ namespace retroblast::input {
 enum class WizardState : std::uint8_t {
     Inactive = 0,
     WaitingForInput,
+    HoldingInput,
     WaitingForRelease,
     Review,
     Confirmed,
     Canceled,
 };
+
+enum class MappingSection { All, Buttons, Analog };
 
 struct WizardCaptureEvent {
     DeviceRuntimeId sourceDeviceId { 0 };
@@ -28,11 +32,14 @@ struct WizardCaptureEvent {
 // Guided single-screen controller mapping wizard:
 // - Highlights each original action in order
 // - Captures press/axis from the selected device only (ignoring drift & other devices)
-// - Advances ONLY after release
+// - Requires a continuous two-second hold, then advances and waits for release
 // - Supports back, skip optional buttons, conflict clearing, single-action retest,
 //   and cancel preserving the previous mapping untouched.
 class MappingWizard {
 public:
+    using Clock = std::chrono::steady_clock;
+    using TimePoint = Clock::time_point;
+    static constexpr double kHoldSeconds = 2.0;
     static constexpr float kAxisCaptureThreshold = 0.65f;
     static constexpr float kAxisReleaseThreshold = 0.25f;
 
@@ -40,12 +47,20 @@ public:
         const adapters::ConsoleAdapter& adapter,
         DeviceIdentity targetDevice,
         MappingProfile existingProfile,
-        bool saveAsIndividualOverride = false
+        bool saveAsIndividualOverride = false,
+        bool includeAnalogDpad = false,
+        std::vector<PhysicalButton> reservedButtons = {PhysicalButton::Guide},
+        std::vector<std::vector<PhysicalButton>> reservedChords = {},
+        MappingSection section = MappingSection::All
     );
 
     // Feeds a raw input event from any connected device.
     // Returns true if the wizard state changed.
-    bool handleEvent(const WizardCaptureEvent& event);
+    bool handleEvent(const WizardCaptureEvent& event, TimePoint now = Clock::now());
+    bool tick(TimePoint now = Clock::now());
+    double holdProgress(TimePoint now = Clock::now()) const noexcept;
+    bool awaitingRelease() const noexcept { return pendingReleaseControl_.has_value() && state_ != WizardState::HoldingInput; }
+    void resetCapture();
 
     bool goBack();
     bool skipCurrent();
@@ -53,9 +68,11 @@ public:
     bool retestAction(adapters::ActionId action);
     void setTurboSpeed(TurboSpeed speed);
     TurboSpeed cycleTurboSpeed(int delta = 1);
+    bool readyToConfirm();
     bool confirm();
     void cancel();
 
+    MappingSection section() const noexcept { return section_; }
     WizardState state() const noexcept { return state_; }
     const DeviceIdentity& targetDevice() const noexcept { return targetDevice_; }
     std::size_t currentStepIndex() const noexcept { return stepIndex_; }
@@ -75,8 +92,10 @@ public:
 private:
     void advanceAfterStep();
 
+    MappingSection section_ {MappingSection::All};
     WizardState state_ { WizardState::Inactive };
     DeviceIdentity targetDevice_ {};
+    std::vector<adapters::ActionDescriptor> adapterActions_;
     std::vector<adapters::ActionDescriptor> actions_;
     std::size_t stepIndex_ { 0 };
     bool singleActionRetest_ { false };
@@ -85,6 +104,11 @@ private:
     MappingProfile workingProfile_ {};
 
     std::optional<PhysicalControl> pendingReleaseControl_;
+    TimePoint holdStarted_ {};
+    std::vector<PhysicalButton> reservedButtons_;
+    std::vector<std::vector<PhysicalButton>> reservedChords_;
+    std::vector<PhysicalButton> heldButtons_;
+    std::vector<PhysicalButton> blockedChord_;
     std::optional<adapters::ActionId> lastClearedConflict_;
     std::string lastStatusMessage_;
 };

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "retroblast/adapters/Types.hpp"
+#include "retroblast/adapters/ConsoleAdapter.hpp"
 
 #include <kit2d/core/Graphics.hpp>
 
@@ -12,6 +12,10 @@ namespace retroblast::frontend {
 // the currently active action during Controls review or the guided mapping wizard.
 class ControllerDiagram {
 public:
+    static void drawController(kit2d::Graphics& graphics, const kit2d::Rect& bounds,
+        const adapters::ConsoleAdapter& adapter, std::optional<adapters::ActionId> highlightedAction);
+    static void drawAnalogSticks(kit2d::Graphics& graphics, const kit2d::Rect& bounds,
+        unsigned stickCount, std::optional<adapters::ActionId> highlightedAction);
     static void drawNesController(
         kit2d::Graphics& graphics,
         const kit2d::Rect& bounds,

@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <cstring>
+#include <charconv>
+#include <limits>
 
 namespace retroblast::storage {
 namespace {
@@ -238,6 +240,57 @@ bool SaveManager::writeSaveState(
     );
 }
 
+std::optional<int> SaveManager::appendSaveState(adapters::ConsoleId console,
+    SaveStateRecord record, std::size_t limit, std::string* errorOut) const {
+    if (limit == 0) { if (errorOut) *errorOut = "Save history limit must be at least one."; return std::nullopt; }
+    const auto directory = layout_.saveStatesDir(console, record.metadata.gameId);
+    int highest = -1;
+    std::error_code ec;
+    std::filesystem::create_directories(directory, ec);
+    if (ec) { if (errorOut) *errorOut = ec.message(); return std::nullopt; }
+    for (std::filesystem::directory_iterator it(directory, ec), end; !ec && it != end; it.increment(ec)) {
+        const auto name = it->path().filename().string();
+        if (!name.starts_with("slot_") || !name.ends_with(".rbstate")) continue;
+        const auto digits = std::string_view(name).substr(5, name.size() - 13);
+        int id = -1;
+        const auto parsed = std::from_chars(digits.data(), digits.data() + digits.size(), id);
+        if (parsed.ec == std::errc {} && parsed.ptr == digits.data() + digits.size()) highest = std::max(highest, id);
+    }
+    if (ec || highest == std::numeric_limits<int>::max()) {
+        if (errorOut) *errorOut = ec ? ec.message() : "Save entry identifiers are exhausted.";
+        return std::nullopt;
+    }
+    record.metadata.slotIndex = highest + 1;
+    const auto previous = listSaveStateSlots(console, record.metadata.gameId);
+    if (!previous.empty()) record.metadata.timestampUnix = std::max(record.metadata.timestampUnix, previous.front().timestampUnix);
+    if (!writeSaveState(console, record, errorOut)) return std::nullopt;
+    if (!pruneSaveStates(console, record.metadata.gameId, limit, errorOut)) return std::nullopt;
+    return record.metadata.slotIndex;
+}
+
+bool SaveManager::pruneSaveStates(adapters::ConsoleId console, const std::string& gameId,
+    std::size_t limit, std::string* errorOut) const {
+    if (limit == 0) { if (errorOut) *errorOut = "Save history limit must be at least one."; return false; }
+    const auto entries = listSaveStateSlots(console, gameId);
+    for (std::size_t i = limit; i < entries.size(); ++i) {
+        std::error_code ec;
+        std::filesystem::remove(saveStatePath(console, gameId, entries[i].slotIndex), ec);
+        if (ec) { if (errorOut) *errorOut = "Save written, but removing an old save failed: " + ec.message(); return false; }
+    }
+    return true;
+}
+
+bool SaveManager::pruneConsoleSaveStates(adapters::ConsoleId console, std::size_t limit, std::string* errorOut) const {
+    const auto root = layout_.saveStatesDir(console, "");
+    std::error_code ec;
+    if (!std::filesystem::exists(root, ec)) return !ec;
+    for (std::filesystem::directory_iterator it(root, ec), end; !ec && it != end; it.increment(ec)) {
+        if (it->is_directory(ec) && !pruneSaveStates(console, it->path().filename().string(), limit, errorOut)) return false;
+    }
+    if (ec && errorOut) *errorOut = ec.message();
+    return !ec;
+}
+
 std::optional<SaveStateRecord> SaveManager::readSaveState(
     adapters::ConsoleId console,
     const std::string& gameId,
@@ -301,12 +354,14 @@ std::vector<SaveStateSlotMetadata> SaveManager::listSaveStateSlots(
             continue;
         }
         SaveStateRecord record;
-        if (parseStateFile(bytes, record, false, nullptr)) {
+        if (parseStateFile(bytes, record, false, nullptr) && record.metadata.gameId == gameId &&
+            record.metadata.slotIndex >= 0 && entry.path() == saveStatePath(console, gameId, record.metadata.slotIndex)) {
             slots.push_back(std::move(record.metadata));
         }
     }
     std::sort(slots.begin(), slots.end(), [](const SaveStateSlotMetadata& a, const SaveStateSlotMetadata& b) {
-        return a.slotIndex < b.slotIndex;
+        if (a.timestampUnix != b.timestampUnix) return a.timestampUnix > b.timestampUnix;
+        return a.slotIndex > b.slotIndex;
     });
     return slots;
 }

@@ -14,6 +14,8 @@ enum class ConsoleId : std::uint8_t {
     N64,
     PlayStation,
     Gba,
+    GameBoy,
+    GameBoyColor,
 };
 
 enum class Region : std::uint8_t {
@@ -50,6 +52,12 @@ enum class ActionId : std::uint16_t {
     CameraDown,
     CameraLeft,
     CameraRight,
+    RightAnalogUp,
+    RightAnalogDown,
+    RightAnalogLeft,
+    RightAnalogRight,
+    L3,
+    R3,
 };
 
 struct ActionDescriptor {
@@ -130,6 +138,8 @@ struct ConsoleProfile {
     std::vector<std::string> supportedExtensions;
     std::vector<CheatFormat> supportedCheatFormats;
     bool supportsTvRemote { false };
+    unsigned analogStickCount {1}; // Optional D-pad stick for digital consoles; native sticks otherwise.
+    unsigned libretroControllerDevice { 1 }; // Standard RetroPad, or a core-specific subclass.
 };
 
 const char* consoleKey(ConsoleId id) noexcept;

@@ -17,14 +17,23 @@ struct MappingProfile {
     std::string gameId;              // empty = console default, non-empty = per-game override
 
     std::unordered_map<adapters::ActionId, PhysicalControl> bindings;
+    // Analog direction bindings supplement the D-pad only after opting in.
+    bool analogDpadEnabled { false };
     AnalogCalibration calibration {};
     TurboSpeed turboSpeed { TurboSpeed::Medium };
 
-    // Menu safety: pause shortcut remains accessible independent of game bindings.
+    // A nonempty shortcut replaces the legacy Guide / Start+Select defaults.
+    std::vector<PhysicalButton> menuShortcut;
+    bool isMenuShortcutHeld(const DeviceLiveState& live) const noexcept;
+    std::string menuShortcutLabel() const;
+
+    // Legacy defaults retained when no custom shortcut has been configured.
     PhysicalButton pauseButton { PhysicalButton::Guide };
     bool allowStartSelectPauseChord { true };
 
     std::optional<PhysicalControl> bindingFor(adapters::ActionId action) const;
+    bool hasAnalogDpadBindings() const noexcept;
+    bool hasAnalogStickBindings(bool rightStick) const noexcept;
     std::optional<adapters::ActionId> findConflict(
         const PhysicalControl& control,
         std::optional<adapters::ActionId> ignoringAction = std::nullopt
@@ -53,6 +62,12 @@ public:
         const DeviceIdentity& device,
         const std::string& gameId = ""
     ) const;
+
+    // Same precedence as resolve(), without inventing an unsaved default mapping.
+    const MappingProfile* findConfigured(
+        adapters::ConsoleId console, const DeviceIdentity& device,
+        const std::string& gameId = ""
+    ) const noexcept;
 
     const std::vector<MappingProfile>& allProfiles() const noexcept { return profiles_; }
     void replaceAll(std::vector<MappingProfile> profiles);

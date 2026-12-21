@@ -90,6 +90,7 @@ std::filesystem::path resolveBundledCorePath(
     candidates.push_back(base / "cores" / (core.libraryBaseName + ".dylib"));
     candidates.push_back(std::filesystem::current_path() / (core.libraryBaseName + ".dylib"));
 #else
+    candidates.push_back(base / "cores" / (core.libraryBaseName + ".so"));
     candidates.push_back(base / (core.libraryBaseName + ".so"));
     candidates.push_back(base / ("lib" + core.libraryBaseName + ".so"));
     candidates.push_back(std::filesystem::current_path() / (core.libraryBaseName + ".so"));

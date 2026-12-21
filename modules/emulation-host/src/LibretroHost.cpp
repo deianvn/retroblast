@@ -1,5 +1,9 @@
 #include "retroblast/host/LibretroHost.hpp"
+#include "retroblast/host/CoreFileSystem.hpp"
 
+#include <algorithm>
+#include <cctype>
+#include <sstream>
 #include <chrono>
 #include <cstdarg>
 #include <cstdio>
@@ -63,9 +67,13 @@ bool LibretroHost::loadCore(
     adapter_ = &adapter;
     coreDescriptor_ = coreDescriptor;
     config_ = config;
+    fileSystemBridge_ = std::make_unique<CoreFileSystem>(config.fileSystem);
+    vfsNegotiated_ = false;
     audioBuffer_.resetCapacity(config_.audioRingCapacityFrames);
     videoBuffer_.clear();
     coreOptions_.clear();
+    optionDefinitions_.clear();
+    contentFileOverrides_.clear();
     activeCheatGroups_.clear();
     shutdownRequested_.store(false);
     emulatedFrames_.store(0);
@@ -85,6 +93,7 @@ bool LibretroHost::loadCore(
             *errorOut = "Unsupported libretro API version: " + std::to_string(api.retro_api_version());
         }
         backend_.reset();
+        fileSystemBridge_.reset();
         adapter_ = nullptr;
         std::lock_guard<std::mutex> activeLock(gActiveHostMutex);
         if (gActiveHost == this) {
@@ -106,6 +115,21 @@ bool LibretroHost::loadCore(
 
     state_.store(HostState::CoreLoaded);
     return true;
+}
+
+std::optional<std::string> LibretroHost::resourcePath(const kitfs::Resource& resource) {
+    std::lock_guard<std::recursive_mutex> lock(coreMutex_);
+    if (!vfsNegotiated_ || !fileSystemBridge_ || !config_.fileSystem) return {};
+    return fileSystemBridge_->mount(resource);
+}
+
+bool LibretroHost::requiresContentFile(const std::string& filename) const {
+    std::lock_guard<std::recursive_mutex> lock(coreMutex_);
+    auto ext = std::filesystem::path(filename).extension().string();
+    if (!ext.empty()) ext.erase(0, 1);
+    std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    const auto found = contentFileOverrides_.find(ext);
+    return found == contentFileOverrides_.end() ? systemInfo_.need_fullpath : found->second;
 }
 
 bool LibretroHost::loadRom(
@@ -135,7 +159,7 @@ bool LibretroHost::loadRom(
         return false;
     }
 
-    loadedRomBuffer_ = romBytes;
+    loadedRomBuffer_ = requiresContentFile(romPath) ? std::vector<std::uint8_t> {} : romBytes;
     loadedRomFullPath_ = romPath;
     {
         const std::filesystem::path fsPath { romPath };
@@ -234,6 +258,8 @@ void LibretroHost::unloadCore() {
         }
         backend_.reset();
     }
+    fileSystemBridge_.reset();
+    vfsNegotiated_ = false;
     adapter_ = nullptr;
     state_.store(HostState::Idle);
 
@@ -439,6 +465,16 @@ bool LibretroHost::writeSaveRam(const std::vector<std::uint8_t>& ram) {
     const std::size_t copySize = std::min(size, ram.size());
     std::memcpy(data, ram.data(), copySize);
     return true;
+}
+
+std::vector<CoreOptionInfo> LibretroHost::coreOptionDefinitions() const {
+    std::lock_guard<std::recursive_mutex> lock(coreMutex_);
+    auto result = optionDefinitions_;
+    for (auto& option : result) {
+        const auto it = coreOptions_.find(option.key);
+        if (it != coreOptions_.end()) option.currentValue = it->second;
+    }
+    return result;
 }
 
 void LibretroHost::setCoreOption(const std::string& key, const std::string& value) {
@@ -671,72 +707,83 @@ bool LibretroHost::handleEnvironment(unsigned cmd, void* data) {
         return true;
     }
     case RETRO_ENVIRONMENT_SET_VARIABLES: {
-        if (!data) {
-            return true;
-        }
-        const auto* vars = static_cast<const retro_variable*>(data);
-        for (; vars->key && vars->value; ++vars) {
-            if (coreOptions_.find(vars->key) == coreOptions_.end()) {
-                // Value format: "Description; default|opt2|opt3"
-                const std::string_view desc { vars->value };
-                const auto semi = desc.find(';');
-                if (semi != std::string_view::npos) {
-                    std::size_t start = semi + 1;
-                    while (start < desc.size() && desc[start] == ' ') {
-                        ++start;
-                    }
-                    const auto pipe = desc.find('|', start);
-                    const auto first = desc.substr(start, pipe == std::string_view::npos ? pipe : pipe - start);
-                    coreOptions_[vars->key] = std::string { first };
-                }
+        optionDefinitions_.clear();
+        if (!data) return true;
+        for (auto* var = static_cast<const retro_variable*>(data); var->key && var->value; ++var) {
+            const std::string text = var->value;
+            const auto semi = text.find(';');
+            if (semi == std::string::npos) continue;
+            CoreOptionInfo info;
+            info.key = var->key;
+            info.label = text.substr(0, semi);
+            auto start = text.find_first_not_of(' ', semi + 1);
+            while (start != std::string::npos && start < text.size()) {
+                const auto end = text.find('|', start);
+                const auto value = text.substr(start, end == std::string::npos ? end : end - start);
+                info.values.emplace_back(value, value);
+                start = end == std::string::npos ? end : end + 1;
             }
+            if (!info.values.empty() && !coreOptions_.contains(info.key)) {
+                coreOptions_[info.key] = info.values.front().first;
+            }
+            optionDefinitions_.push_back(std::move(info));
         }
         return true;
     }
-    case RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION: {
-        if (!data) {
-            return false;
-        }
+    case RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION:
+        if (!data) return false;
         *static_cast<unsigned*>(data) = 2;
         return true;
-    }
-    case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2: {
-        if (!data) {
-            return true;
-        }
-        const auto* opts = static_cast<const retro_core_options_v2*>(data);
-        if (opts->definitions) {
-            for (const auto* def = opts->definitions; def->key; ++def) {
-                if (coreOptions_.find(def->key) == coreOptions_.end() && def->default_value) {
-                    coreOptions_[def->key] = def->default_value;
-                }
-            }
-        }
-        return true;
-    }
+    case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2:
     case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL: {
-        if (!data) {
-            return true;
+        const retro_core_options_v2* opts = nullptr;
+        if (data) {
+            opts = cmd == RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2
+                ? static_cast<const retro_core_options_v2*>(data)
+                : static_cast<const retro_core_options_v2_intl*>(data)->us;
         }
-        const auto* intl = static_cast<const retro_core_options_v2_intl*>(data);
-        if (intl->us && intl->us->definitions) {
-            for (const auto* def = intl->us->definitions; def->key; ++def) {
-                if (coreOptions_.find(def->key) == coreOptions_.end() && def->default_value) {
-                    coreOptions_[def->key] = def->default_value;
-                }
+        optionDefinitions_.clear();
+        if (!opts || !opts->definitions) return true;
+        for (auto* def = opts->definitions; def->key; ++def) {
+            CoreOptionInfo info;
+            info.key = def->key;
+            info.label = def->desc ? def->desc : def->key;
+            info.description = def->info ? def->info : "";
+            if (def->category_key) info.category = def->category_key;
+            for (const auto& value : def->values) {
+                if (!value.value) break;
+                info.values.emplace_back(value.value, value.label ? value.label : value.value);
             }
+            if (!coreOptions_.contains(info.key)) {
+                coreOptions_[info.key] = def->default_value ? def->default_value :
+                    (info.values.empty() ? "" : info.values.front().first);
+            }
+            optionDefinitions_.push_back(std::move(info));
         }
         return true;
     }
-    case RETRO_ENVIRONMENT_SET_CORE_OPTIONS: {
-        if (!data) {
-            return true;
-        }
-        const auto* defs = static_cast<const retro_core_option_definition*>(data);
+    case RETRO_ENVIRONMENT_SET_CORE_OPTIONS:
+    case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL: {
+        optionDefinitions_.clear();
+        if (!data) return true;
+        const auto* defs = cmd == RETRO_ENVIRONMENT_SET_CORE_OPTIONS
+            ? static_cast<const retro_core_option_definition*>(data)
+            : static_cast<const retro_core_options_intl*>(data)->us;
+        if (!defs) return true;
         for (; defs->key; ++defs) {
-            if (coreOptions_.find(defs->key) == coreOptions_.end() && defs->default_value) {
-                coreOptions_[defs->key] = defs->default_value;
+            CoreOptionInfo info;
+            info.key = defs->key;
+            info.label = defs->desc ? defs->desc : defs->key;
+            info.description = defs->info ? defs->info : "";
+            for (const auto& value : defs->values) {
+                if (!value.value) break;
+                info.values.emplace_back(value.value, value.label ? value.label : value.value);
             }
+            if (!coreOptions_.contains(info.key)) {
+                coreOptions_[info.key] = defs->default_value ? defs->default_value :
+                    (info.values.empty() ? "" : info.values.front().first);
+            }
+            optionDefinitions_.push_back(std::move(info));
         }
         return true;
     }
@@ -746,6 +793,20 @@ bool LibretroHost::handleEnvironment(unsigned cmd, void* data) {
         }
         auto* cb = static_cast<retro_log_callback*>(data);
         cb->log = &LibretroHost::logPrintfThunk;
+        return true;
+    }
+    case RETRO_ENVIRONMENT_SET_CONTENT_INFO_OVERRIDE: {
+        contentFileOverrides_.clear();
+        if (!data) return true;
+        const auto* overrides = static_cast<const retro_system_content_info_override*>(data);
+        for (; overrides->extensions; ++overrides) {
+            std::istringstream extensions(overrides->extensions);
+            std::string ext;
+            while (std::getline(extensions, ext, '|')) {
+                std::transform(ext.begin(), ext.end(), ext.begin(), [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+                contentFileOverrides_[ext] = overrides->need_fullpath;
+            }
+        }
         return true;
     }
     case RETRO_ENVIRONMENT_GET_GAME_INFO_EXT: {
@@ -808,6 +869,15 @@ bool LibretroHost::handleEnvironment(unsigned cmd, void* data) {
         shutdownRequested_.store(true);
         return true;
     case RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS:
+        return true;
+    case RETRO_ENVIRONMENT_GET_VFS_INTERFACE: {
+        auto* info = static_cast<retro_vfs_interface_info*>(data);
+        if (!info || info->required_interface_version > 4 || !fileSystemBridge_) return false;
+        info->required_interface_version = 4;
+        info->iface = fileSystemBridge_->interface();
+        vfsNegotiated_ = true;
+        return true;
+    }
     case RETRO_ENVIRONMENT_SET_CONTROLLER_INFO:
     case RETRO_ENVIRONMENT_SET_MEMORY_MAPS:
     case RETRO_ENVIRONMENT_SET_ROTATION:

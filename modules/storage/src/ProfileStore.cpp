@@ -1,7 +1,9 @@
 #include "retroblast/storage/ProfileStore.hpp"
 #include "retroblast/storage/AtomicFile.hpp"
 
+#include <algorithm>
 #include <sstream>
+#include <iomanip>
 
 namespace retroblast::storage {
 namespace {
@@ -67,6 +69,61 @@ std::vector<std::string> splitBy(std::string_view s, char delim) {
 ProfileStore::ProfileStore(StorageLayout layout) : layout_(std::move(layout)) {
 }
 
+bool ProfileStore::saveNavigationProfiles(const std::vector<input::NavigationProfile>& profiles, std::string* errorOut) const {
+    std::ostringstream out;
+    out << "RBNAV_V2\n";
+    for (const auto& profile : profiles) {
+        out << std::quoted(profile.controllerTypeKey) << ' ' << std::quoted(profile.individualDeviceKey) << ' '
+            << std::quoted(input::PhysicalControl::fromButton(profile.ok).toKey()) << ' '
+            << std::quoted(input::PhysicalControl::fromButton(profile.back).toKey()) << ' ' << profile.menuShortcut.size();
+        for (const auto button : profile.menuShortcut) out << ' ' << std::quoted(input::PhysicalControl::fromButton(button).toKey());
+        out << '\n';
+    }
+    return writeTextAtomic(layout_.profilesDir() / "navigation_profiles.rbcfg", out.str(), errorOut);
+}
+
+std::vector<input::NavigationProfile> ProfileStore::loadNavigationProfiles(std::string* errorOut) const {
+    const auto path = layout_.profilesDir() / "navigation_profiles.rbcfg";
+    if (!std::filesystem::exists(path)) return {};
+    std::string text;
+    if (!readFileText(path, text, 1024 * 1024, errorOut)) return {};
+    std::istringstream in(text);
+    std::string line;
+    if (!std::getline(in, line) || (line != "RBNAV_V1" && line != "RBNAV_V2")) {
+        if (errorOut) *errorOut = "Unsupported navigation profile version.";
+        return {};
+    }
+    const bool v2 = line == "RBNAV_V2";
+    std::vector<input::NavigationProfile> result;
+    while (std::getline(in, line)) {
+        std::istringstream row(line);
+        input::NavigationProfile profile;
+        std::string okKey, backKey;
+        if (!(row >> std::quoted(profile.controllerTypeKey) >> std::quoted(profile.individualDeviceKey) >>
+            std::quoted(okKey) >> std::quoted(backKey))) continue;
+        const auto ok = input::PhysicalControl::fromKey(okKey), back = input::PhysicalControl::fromKey(backKey);
+        if (!ok || !back || ok->kind != input::PhysicalControlKind::Button || back->kind != input::PhysicalControlKind::Button || *ok == *back) continue;
+        profile.ok = ok->button;
+        profile.back = back->button;
+        if (v2) {
+            std::size_t count = 0;
+            if (!(row >> count) || count > static_cast<std::size_t>(input::PhysicalButton::Count)) continue;
+            bool valid = true;
+            for (std::size_t i = 0; i < count; ++i) {
+                std::string key;
+                if (!(row >> std::quoted(key))) { valid = false; break; }
+                const auto button = input::PhysicalControl::fromKey(key);
+                if (!button || button->kind != input::PhysicalControlKind::Button ||
+                    std::find(profile.menuShortcut.begin(), profile.menuShortcut.end(), button->button) != profile.menuShortcut.end()) { valid = false; break; }
+                profile.menuShortcut.push_back(button->button);
+            }
+            if (!valid) continue;
+        }
+        result.push_back(std::move(profile));
+    }
+    return result;
+}
+
 bool ProfileStore::saveProfiles(
     const std::vector<input::MappingProfile>& profiles,
     std::string* errorOut
@@ -90,7 +147,13 @@ bool ProfileStore::saveProfiles(
             first = false;
             out << adapters::actionKey(action) << '=' << control.toKey();
         }
-        out << '\n';
+        out << '|' << (p.analogDpadEnabled ? 1 : 0) << '|';
+        for (std::size_t i = 0; i < p.menuShortcut.size(); ++i) {
+            if (i) out << ',';
+            out << input::PhysicalControl::fromButton(p.menuShortcut[i]).toKey();
+        }
+        out << '|' << input::PhysicalControl::fromButton(p.pauseButton).toKey()
+            << '|' << (p.allowStartSelectPauseChord ? 1 : 0) << '\n';
     }
     return writeTextAtomic(layout_.profilesDir() / "controller_profiles.rbcfg", out.str(), errorOut);
 }
@@ -132,6 +195,24 @@ std::vector<input::MappingProfile> ProfileStore::loadProfiles(std::string* error
         profile.controllerTypeKey = unescapeField(cols[1]);
         profile.individualDeviceKey = unescapeField(cols[2]);
         profile.gameId = unescapeField(cols[3]);
+        profile.analogDpadEnabled = cols.size() > 9 && cols[9] == "1";
+        if (cols.size() > 10 && !cols[10].empty()) {
+            for (const auto& key : splitBy(cols[10], ',')) {
+                const auto button = input::PhysicalControl::fromKey(key);
+                if (!button || button->kind != input::PhysicalControlKind::Button) {
+                    profile.menuShortcut.clear();
+                    break;
+                }
+                if (std::find(profile.menuShortcut.begin(), profile.menuShortcut.end(), button->button) == profile.menuShortcut.end()) {
+                    profile.menuShortcut.push_back(button->button);
+                }
+            }
+        }
+        if (cols.size() > 11) {
+            if (const auto button = input::PhysicalControl::fromKey(cols[11]);
+                button && button->kind == input::PhysicalControlKind::Button) profile.pauseButton = button->button;
+        }
+        if (cols.size() > 12) profile.allowStartSelectPauseChord = cols[12] == "1";
         try {
             profile.calibration.stickDeadZone = std::stof(cols[4]);
             profile.calibration.stickSensitivity = std::stof(cols[5]);

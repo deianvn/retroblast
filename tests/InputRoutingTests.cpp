@@ -1,10 +1,12 @@
 #include "TestHarness.hpp"
+#include "retroblast/input/NavigationProfile.hpp"
 
 #include "retroblast/adapters/NesAdapter.hpp"
 #include "retroblast/input/DeviceRegistry.hpp"
 #include "retroblast/input/InputRouter.hpp"
 #include "retroblast/input/MappingProfile.hpp"
 #include "retroblast/input/MappingWizard.hpp"
+#include "retroblast/input/MenuShortcutCapture.hpp"
 #include "retroblast/input/PortAssigner.hpp"
 #include "retroblast/input/TurboScheduler.hpp"
 
@@ -14,6 +16,11 @@ namespace {
 
 using namespace retroblast::adapters;
 using namespace retroblast::input;
+
+void finishMappingHold(MappingWizard& wizard) {
+    RB_REQUIRE(wizard.state() == WizardState::HoldingInput, "Input starts a two-second hold");
+    RB_REQUIRE(wizard.tick(MappingWizard::Clock::now() + std::chrono::seconds(2)), "Complete the hold without sleeping");
+}
 
 DeviceIdentity makeDualShock4(DeviceRuntimeId runtimeId, const std::string& serial) {
     DeviceIdentity id;
@@ -187,10 +194,13 @@ void testWizardCaptureReleaseDriftConflictAndCancel() {
     // Press captures and waits for release (does NOT advance yet!).
     const auto upBtn = PhysicalControl::fromButton(PhysicalButton::DPadUp);
     RB_REQUIRE(wizard.handleEvent({ target.runtimeId, upBtn, true, 1.0f }), "Press accepted");
-    RB_REQUIRE(wizard.state() == WizardState::WaitingForRelease, "Must wait for release before advancing");
-    RB_REQUIRE(wizard.currentStepIndex() == 0, "Step must not advance before release");
+    RB_REQUIRE(wizard.state() == WizardState::HoldingInput, "Must hold before committing input");
+    RB_REQUIRE(wizard.currentStepIndex() == 0, "Step must not advance before hold completes");
+    finishMappingHold(wizard);
+    RB_REQUIRE(wizard.state() == WizardState::WaitingForRelease && wizard.currentStepIndex() == 1,
+        "Completed hold advances prompt immediately, with release protection");
 
-    // Release advances to step 1.
+    // Release unlocks step 1.
     RB_REQUIRE(wizard.handleEvent({ target.runtimeId, upBtn, false, 0.0f }), "Release accepted");
     RB_REQUIRE(wizard.state() == WizardState::WaitingForInput, "Back to waiting for next action");
     RB_REQUIRE(wizard.currentStepIndex() == 1, "Advanced to step 1 after release");
@@ -201,6 +211,8 @@ void testWizardCaptureReleaseDriftConflictAndCancel() {
     // Conflict clearing: binding South to DPadUp clears existing ActionId::A binding.
     const auto southBtn = PhysicalControl::fromButton(PhysicalButton::South);
     wizard.handleEvent({ target.runtimeId, southBtn, true, 1.0f });
+    RB_REQUIRE(wizard.workingProfile().bindingFor(ActionId::A).has_value(), "Short hold leaves conflicting binding untouched");
+    finishMappingHold(wizard);
     RB_REQUIRE(wizard.lastClearedConflict() == ActionId::A, "Conflicting action A should be cleared");
     RB_REQUIRE(!wizard.workingProfile().bindingFor(ActionId::A).has_value(), "Cleared conflict removed from working profile");
 
@@ -214,18 +226,29 @@ void testWizardCaptureReleaseDriftConflictAndCancel() {
 
     // Optional Turbo steps can be skipped and full review confirmed.
     wizard.begin(nes, target, original, false);
-    const std::array<PhysicalButton, 8> stepButtons {
+    const std::array<PhysicalButton, 6> stepButtons {
         PhysicalButton::DPadUp, PhysicalButton::DPadDown, PhysicalButton::DPadLeft, PhysicalButton::DPadRight,
-        PhysicalButton::West, PhysicalButton::South, PhysicalButton::Back, PhysicalButton::Start
+        PhysicalButton::West, PhysicalButton::South
     };
     for (PhysicalButton btn : stepButtons) {
         const auto ctrl = PhysicalControl::fromButton(btn);
         wizard.handleEvent({ target.runtimeId, ctrl, true, 1.0f });
+        finishMappingHold(wizard);
         wizard.handleEvent({ target.runtimeId, ctrl, false, 0.0f });
     }
-    // Steps 8 and 9 are optional Turbo B and Turbo A.
+    // Turbo buttons precede the final Select and Start steps.
     RB_REQUIRE(wizard.skipCurrent(), "Optional Turbo B can be skipped");
     RB_REQUIRE(wizard.skipCurrent(), "Optional Turbo A can be skipped");
+    RB_REQUIRE(wizard.currentAction()->id == ActionId::Select, "Select is the penultimate mapping step");
+    const auto select = PhysicalControl::fromButton(PhysicalButton::Back);
+    wizard.handleEvent({target.runtimeId, select, true, 1});
+    finishMappingHold(wizard);
+    wizard.handleEvent({target.runtimeId, select, false, 0});
+    RB_REQUIRE(wizard.currentAction()->id == ActionId::Start, "Start is the final mapping step");
+    const auto start = PhysicalControl::fromButton(PhysicalButton::Start);
+    wizard.handleEvent({target.runtimeId, start, true, 1});
+    finishMappingHold(wizard);
+    wizard.handleEvent({target.runtimeId, start, false, 0});
     RB_REQUIRE(wizard.state() == WizardState::Review, "Reached review screen after all 10 steps");
     RB_REQUIRE(wizard.confirm(), "Complete layout confirms cleanly");
     RB_REQUIRE(!wizard.resultProfile().bindingFor(ActionId::TurboA).has_value(), "Skipped optional action cleared");
@@ -298,7 +321,441 @@ void testFrontendTurboCadenceAndPauseChord() {
     RB_REQUIRE(!router.consumePauseRequest(), "Held chord must not retrigger every frame");
 }
 
+void testOptionalAnalogDpadMappingAndRouting() {
+    NesAdapter nes;
+    DeviceRegistry devices;
+    const auto target = devices.registerDevice(makeDualShock4(91, "analog"));
+    const auto original = MappingProfile::createDefaultForConsole(ConsoleId::Nes, "dualshock4");
+    MappingWizard wizard;
+    wizard.begin(nes, target, original, true, true);
+    RB_REQUIRE(wizard.totalSteps() == 14, "Opt-in adds four stick steps");
+    for (int i = 0; i < 8; ++i) RB_REQUIRE(wizard.skipCurrent(), "Keep existing digital bindings before stick mapping");
+    const PhysicalControl directions[] = {
+        PhysicalControl::fromAxis(PhysicalAxis::RightY, false), PhysicalControl::fromAxis(PhysicalAxis::RightY, true),
+        PhysicalControl::fromAxis(PhysicalAxis::RightX, false), PhysicalControl::fromAxis(PhysicalAxis::RightX, true)
+    };
+    RB_REQUIRE(!wizard.handleEvent({91, PhysicalControl::fromButton(PhysicalButton::DPadUp), true, 1}),
+        "Supplementary stick mapping rejects buttons");
+    RB_REQUIRE(!wizard.handleEvent({91, PhysicalControl::fromAxis(PhysicalAxis::LeftTrigger, true), true, 1}),
+        "Supplementary stick mapping rejects triggers");
+    for (const auto& direction : directions) {
+        RB_REQUIRE(!wizard.handleEvent({92, direction, true, 1}), "Other devices cannot map the stick");
+        RB_REQUIRE(!wizard.handleEvent({91, direction, true, 0.3f}), "Stick drift ignored");
+        if (wizard.currentAction()->id == ActionId::AnalogLeft) {
+            RB_REQUIRE(!wizard.handleEvent({91, PhysicalControl::fromAxis(PhysicalAxis::RightY, true), true, 1}),
+                "A repeated Down movement cannot be captured as Left");
+            RB_REQUIRE(wizard.workingProfile().bindingFor(ActionId::AnalogDown) == directions[1],
+                "Wrong-axis movement cannot clear the completed Down mapping");
+        }
+        RB_REQUIRE(wizard.handleEvent({91, direction, true, 1}), "Begin holding stick direction");
+        finishMappingHold(wizard);
+        RB_REQUIRE(wizard.state() == WizardState::WaitingForRelease, "Stick must return to neutral");
+        RB_REQUIRE(!wizard.handleEvent({91, direction, false, 0.50f}), "Below capture threshold is not a neutral release");
+        const auto otherAxis = direction.axis == PhysicalAxis::RightX ? PhysicalAxis::RightY : PhysicalAxis::RightX;
+        RB_REQUIRE(!wizard.handleEvent({91, PhysicalControl::fromAxis(otherAxis, true), false, 0}),
+            "Neutral on another axis does not release the captured axis");
+        const auto oppositeSign = PhysicalControl::fromAxis(direction.axis, direction.kind == PhysicalControlKind::AxisNegative);
+        RB_REQUIRE(wizard.handleEvent({91, oppositeSign, false, 0.05f}), "Neutral with opposite sign advances exactly one step");
+    }
+    RB_REQUIRE(wizard.currentAction()->id == ActionId::Select, "Select follows optional stick mapping");
+    RB_REQUIRE(wizard.skipCurrent(), "Keep existing Select mapping");
+    RB_REQUIRE(wizard.currentAction()->id == ActionId::Start, "Start remains last with analog enabled");
+    RB_REQUIRE(wizard.skipCurrent(), "Keep existing Start mapping");
+    RB_REQUIRE(wizard.confirm(), "Confirm digital and analog mapping");
+    auto profile = wizard.resultProfile();
+    RB_REQUIRE(profile.analogDpadEnabled, "Opt-in recorded");
+    RB_REQUIRE(profile.bindingFor(ActionId::DPadUp) == original.bindingFor(ActionId::DPadUp), "D-pad retained");
+    ProfileStoreMemory profiles;
+    profiles.upsert(profile);
+    PortAssigner assigner;
+    assigner.configure(1, false, devices.connectedDevices());
+    assigner.assignToPort(91, 0);
+    InputRouter router;
+    router.configureSession(nes, "analog_game");
+    devices.setAxisState(91, PhysicalAxis::RightX, 1.0f);
+    devices.setButtonState(91, PhysicalButton::DPadUp, true);
+    router.updateFrame(devices, assigner, profiles);
+    RB_REQUIRE(router.portBitmask(0) == ((1u << RETRO_DEVICE_ID_JOYPAD_UP) | (1u << RETRO_DEVICE_ID_JOYPAD_RIGHT)),
+        "Configured right stick and D-pad both route movement");
+    devices.clearAllStates();
+    devices.setAxisState(91, PhysicalAxis::LeftX, 1.0f);
+    router.updateFrame(devices, assigner, profiles);
+    RB_REQUIRE(router.portBitmask(0) == 0, "Unconfigured left stick cannot move D-pad");
+    wizard.begin(nes, target, profile, true, false);
+    RB_REQUIRE(wizard.totalSteps() == 10 && !wizard.workingProfile().analogDpadEnabled, "No skips stick setup");
+    wizard.cancel();
+    RB_REQUIRE(wizard.resultProfile().analogDpadEnabled, "Cancel preserves prior analog choice");
+    profile.analogDpadEnabled = false;
+    profiles.upsert(profile);
+    devices.setAxisState(91, PhysicalAxis::RightX, 1.0f);
+    router.updateFrame(devices, assigner, profiles);
+    RB_REQUIRE(router.portBitmask(0) == 0, "Declining analog prevents automatic stick movement");
+}
+
+void testMenuShortcutCaptureAndRouting() {
+    DeviceLiveState live;
+    live.connected = true;
+    live.buttons[static_cast<std::size_t>(PhysicalButton::South)] = true;
+    MenuShortcutCapture capture;
+    capture.begin(51, true, live);
+    auto event = [&](PhysicalButton button, bool pressed, DeviceRuntimeId id = 51) {
+        return capture.handleEvent({id, PhysicalControl::fromButton(button), pressed, pressed ? 1.0f : 0.0f});
+    };
+    event(PhysicalButton::South, false); // Release the UI activation button first.
+    RB_REQUIRE(!event(PhysicalButton::Start, true, 52), "Wrong controller cannot record shortcut");
+    RB_REQUIRE(!capture.handleEvent({51, PhysicalControl::fromAxis(PhysicalAxis::LeftX, true), true, 1}), "Axis motion cannot be a menu button");
+    event(PhysicalButton::Back, true);
+    event(PhysicalButton::Back, false);
+    event(PhysicalButton::Start, true);
+    event(PhysicalButton::Start, false);
+    RB_REQUIRE(!capture.completed(), "Sequential presses do not count as a combination");
+    event(PhysicalButton::Back, true);
+    event(PhysicalButton::Start, true);
+    event(PhysicalButton::Back, false);
+    RB_REQUIRE(!capture.completed(), "Wait until all shortcut buttons are released");
+    event(PhysicalButton::Start, false);
+    RB_REQUIRE(capture.completed() && capture.buttons() == std::vector<PhysicalButton>({PhysicalButton::Back, PhysicalButton::Start}),
+        "Record a simultaneous Select + Start chord");
+    DeviceRegistry devices;
+    devices.registerDevice(makeDualShock4(51, "shortcut1"));
+    devices.registerDevice(makeDualShock4(52, "shortcut2"));
+    PortAssigner assigner;
+    assigner.configure(2, false, devices.connectedDevices());
+    assigner.assignToPort(51, 0);
+    assigner.assignToPort(52, 1);
+    auto profile = MappingProfile::createDefaultForConsole(ConsoleId::Nes, "dualshock4");
+    profile.menuShortcut = capture.buttons();
+    ProfileStoreMemory profiles;
+    profiles.upsert(profile);
+    NesAdapter nes;
+    InputRouter router;
+    router.configureSession(nes, "shortcuts");
+    devices.setButtonState(51, PhysicalButton::Back, true);
+    devices.setButtonState(52, PhysicalButton::Start, true);
+    router.updateFrame(devices, assigner, profiles);
+    RB_REQUIRE(!router.consumePauseRequest(), "Do not combine buttons from different controllers");
+    devices.setButtonState(51, PhysicalButton::Start, true);
+    router.updateFrame(devices, assigner, profiles);
+    RB_REQUIRE(router.consumePauseRequest(), "Custom chord opens menu");
+    RB_REQUIRE(router.portBitmask(0) == 0, "Recognized menu chord is withheld from game input");
+    router.updateFrame(devices, assigner, profiles);
+    RB_REQUIRE(!router.consumePauseRequest(), "Held chord triggers only once");
+    devices.clearAllStates();
+    capture.begin(51, false, devices.stateOf(51));
+    event(PhysicalButton::RightStick, true);
+    event(PhysicalButton::RightStick, false);
+    RB_REQUIRE(capture.completed() && capture.buttons() == std::vector<PhysicalButton>({PhysicalButton::RightStick}),
+        "Stick click can be a single menu button");
+    profile.menuShortcut = capture.buttons();
+    profiles.upsert(profile);
+    devices.setButtonState(51, PhysicalButton::Guide, true);
+    devices.setButtonState(51, PhysicalButton::Start, true);
+    devices.setButtonState(51, PhysicalButton::Back, true);
+    router.updateFrame(devices, assigner, profiles);
+    RB_REQUIRE(!router.consumePauseRequest(), "Custom shortcut replaces Guide and the default chord");
+    devices.setButtonState(51, PhysicalButton::RightStick, true);
+    router.updateFrame(devices, assigner, profiles);
+    RB_REQUIRE(router.consumePauseRequest(), "Recorded R3 click opens menu");
+    router.suppressPauseUntilReleased();
+    router.updateFrame(devices, assigner, profiles);
+    RB_REQUIRE(!router.consumePauseRequest(), "Resuming with Back also bound as menu shortcut cannot reopen the menu");
+    devices.setButtonState(51, PhysicalButton::RightStick, false);
+    router.updateFrame(devices, assigner, profiles);
+    devices.setButtonState(51, PhysicalButton::RightStick, true);
+    router.updateFrame(devices, assigner, profiles);
+    RB_REQUIRE(router.consumePauseRequest(), "Menu shortcut re-arms after release");
+    capture.begin(51, true, devices.stateOf(51));
+    capture.cancel();
+    RB_REQUIRE(!capture.active() && !capture.completed(), "Cancel abandons pending capture");
+    live.buttons.fill(false);
+    live.buttons[static_cast<std::size_t>(PhysicalButton::Back)] = true;
+    live.buttons[static_cast<std::size_t>(PhysicalControl::fromRawButton(8).button)] = true;
+    capture.begin(51, false, live);
+    live.buttons.fill(false);
+    capture.observeNeutral(live); // Raw devices also clear compatibility aliases on release.
+    event(PhysicalControl::fromRawButton(9).button, true);
+    event(PhysicalControl::fromRawButton(9).button, false);
+    RB_REQUIRE(capture.completed(), "Raw controller aliases cannot leave recording stuck waiting for neutral");
+}
+
+void testSelectStartCaptureStickClicks() {
+    NesAdapter nes;
+    auto profile = MappingProfile::createDefaultForConsole(ConsoleId::Nes, "dualshock4");
+    MappingWizard wizard;
+    const auto target = makeDualShock4(9, "clicks");
+    wizard.begin(nes, target, profile);
+    wizard.retestAction(ActionId::Select);
+    RB_REQUIRE(!wizard.handleEvent({9, PhysicalControl::fromAxis(PhysicalAxis::LeftX, true), true, 1}),
+        "Incidental movement cannot steal Select capture");
+    const auto l3 = PhysicalControl::fromButton(PhysicalButton::LeftStick);
+    const auto r3 = PhysicalControl::fromButton(PhysicalButton::RightStick);
+    wizard.handleEvent({9, l3, true, 1});
+    finishMappingHold(wizard);
+    wizard.handleEvent({9, l3, false, 0});
+    RB_REQUIRE(wizard.currentAction()->id == ActionId::Start, "L3 release advances to Start");
+    RB_REQUIRE(!wizard.handleEvent({9, PhysicalControl::fromAxis(PhysicalAxis::RightY, true), true, 1}),
+        "Incidental movement cannot steal Start capture");
+    wizard.handleEvent({9, r3, true, 1});
+    finishMappingHold(wizard);
+    wizard.handleEvent({9, r3, false, 0});
+    RB_REQUIRE(wizard.state() == WizardState::Review, "Start click completes the mapping sequence");
+    RB_REQUIRE(wizard.confirm(), "Confirm L3 Select and R3 Start mappings");
+    profile = wizard.resultProfile();
+    DeviceRegistry devices;
+    devices.registerDevice(target);
+    devices.setButtonState(9, PhysicalButton::LeftStick, true);
+    devices.setButtonState(9, PhysicalButton::RightStick, true);
+    ProfileStoreMemory profiles;
+    profiles.upsert(profile);
+    PortAssigner assigner;
+    assigner.configure(1, false, devices.connectedDevices());
+    assigner.assignToPort(9, 0);
+    InputRouter router;
+    router.configureSession(nes, "clicks");
+    router.updateFrame(devices, assigner, profiles);
+    RB_REQUIRE(router.portBitmask(0) == ((1u << RETRO_DEVICE_ID_JOYPAD_SELECT) | (1u << RETRO_DEVICE_ID_JOYPAD_START)),
+        "L3 and R3 reach the emulator as Select and Start");
+    const auto raw = PhysicalControl::fromRawButton(255);
+    RB_REQUIRE(PhysicalControl::fromKey(raw.toKey()) == raw, "Raw button identity round trips without aliasing");
+    RB_REQUIRE(!PhysicalControl::fromKey("raw_btn_256") && !PhysicalControl::fromKey("raw_btn_-1"), "Invalid raw buttons rejected");
+}
+
+void testContinuousTwoSecondHold() {
+    NesAdapter nes;
+    const auto target = makeDualShock4(808, "hold");
+    const auto original = MappingProfile::createDefaultForConsole(ConsoleId::Nes, "dualshock4");
+    MappingWizard wizard;
+    wizard.begin(nes, target, original);
+    const MappingWizard::TimePoint epoch {};
+    const auto at = [&](int milliseconds) { return epoch + std::chrono::milliseconds(milliseconds); };
+    const auto south = PhysicalControl::fromButton(PhysicalButton::South);
+    wizard.handleEvent({808, south, true, 1}, at(0));
+    RB_REQUIRE(!wizard.tick(at(1000)) && wizard.holdProgress(at(1000)) == 0.5, "Progress fills proportionally over two seconds");
+    wizard.handleEvent({808, south, true, 1}, at(1500));
+    RB_REQUIRE(wizard.holdProgress(at(1500)) == 0.75, "Repeated press events do not restart hold");
+    wizard.handleEvent({809, south, false, 0}, at(1600));
+    RB_REQUIRE(wizard.state() == WizardState::HoldingInput, "Other devices cannot reset a hold");
+    wizard.handleEvent({808, south, false, 0}, at(1800));
+    RB_REQUIRE(wizard.state() == WizardState::WaitingForInput && wizard.holdProgress(at(1800)) == 0 &&
+        wizard.workingProfile().bindingFor(ActionId::A) == original.bindingFor(ActionId::A),
+        "Early release resets progress and never clears existing bindings");
+    wizard.handleEvent({808, south, true, 1}, at(3000));
+    RB_REQUIRE(!wizard.tick(at(4999)) && wizard.currentStepIndex() == 0, "A hold shorter than two seconds cannot advance");
+    RB_REQUIRE(wizard.tick(at(5000)) && wizard.currentStepIndex() == 1 && wizard.awaitingRelease() && wizard.holdProgress(at(5000)) == 1,
+        "Exactly two seconds commits, fills bar and advances once");
+    RB_REQUIRE(!wizard.workingProfile().bindingFor(ActionId::A), "Conflicts clear only after the completed hold");
+    wizard.tick(at(20000));
+    wizard.handleEvent({808, south, true, 1}, at(20010));
+    RB_REQUIRE(wizard.currentStepIndex() == 1, "Continuing to hold cannot capture the next action");
+    wizard.handleEvent({808, south, false, 0}, at(20020));
+    RB_REQUIRE(wizard.state() == WizardState::WaitingForInput && wizard.holdProgress(at(20020)) == 0,
+        "Release unlocks the next step with an empty bar");
+    const auto down = PhysicalControl::fromButton(PhysicalButton::DPadDown);
+    wizard.handleEvent({808, down, true, 1}, at(21000));
+    wizard.handleEvent({808, down, false, 0}, at(23001));
+    RB_REQUIRE(wizard.currentStepIndex() == 2 && wizard.state() == WizardState::WaitingForInput,
+        "Release after a full hold commits even without a timer tick at the boundary");
+    wizard.cancel();
+    RB_REQUIRE(wizard.resultProfile().bindingFor(ActionId::A) == original.bindingFor(ActionId::A), "Cancel restores original mappings");
+    wizard.begin(nes, target, original, false, true);
+    for (int i = 0; i < 8; ++i) wizard.skipCurrent();
+    const auto up = PhysicalControl::fromAxis(PhysicalAxis::LeftY, false);
+    wizard.handleEvent({808, up, true, 1}, at(30000));
+    wizard.handleEvent({808, up, false, 0.5f}, at(31000));
+    RB_REQUIRE(wizard.state() == WizardState::WaitingForInput && wizard.holdProgress(at(31000)) == 0 &&
+        !wizard.workingProfile().bindingFor(ActionId::AnalogUp), "Partial stick return interrupts the hold without saving it");
+    wizard.handleEvent({808, up, true, 1}, at(32000));
+    wizard.tick(at(34000));
+    wizard.handleEvent({808, PhysicalControl::fromAxis(PhysicalAxis::LeftY, true), false, 0.05f}, at(34001));
+    RB_REQUIRE(wizard.currentAction()->id == ActionId::AnalogDown && wizard.state() == WizardState::WaitingForInput,
+        "Completed stick hold still accepts opposite-sign neutral release");
+    wizard.handleEvent({808, PhysicalControl::fromAxis(PhysicalAxis::LeftY, true), true, 1}, at(35000));
+    wizard.resetCapture();
+    RB_REQUIRE(wizard.holdProgress(at(40000)) == 0 && !wizard.workingProfile().bindingFor(ActionId::AnalogDown),
+        "Interrupting the wizard resets an unfinished hold");
+    wizard.begin(nes, target, original);
+    for (int i = 0; i < 9; ++i) wizard.skipCurrent();
+    const auto start = PhysicalControl::fromButton(PhysicalButton::RightStick);
+    wizard.handleEvent({808, start, true, 1}, at(50000));
+    wizard.tick(at(52000));
+    RB_REQUIRE(wizard.state() == WizardState::Review && !wizard.readyToConfirm(), "Final input must be released before confirmation");
+    wizard.handleEvent({808, start, false, 0}, at(52001));
+    RB_REQUIRE(wizard.state() == WizardState::Review && !wizard.awaitingRelease() && wizard.readyToConfirm(),
+        "Final release enables review confirmation");
+}
+
+void testNavigationContinuousTwoSecondHold() {
+    NavigationWizard wizard;
+    DeviceIdentity device;
+    device.runtimeId = 901;
+    DeviceLiveState live;
+    const auto start = NavigationWizard::Clock::now();
+    const auto at = [&](int ms) { return start + std::chrono::milliseconds(ms); };
+    const auto ok = PhysicalControl::fromButton(PhysicalButton::LeftStick);
+    const auto back = PhysicalControl::fromButton(PhysicalButton::RightStick);
+    wizard.begin(device, live);
+    wizard.handleEvent({901, ok, true, 1}, live, at(0));
+    RB_REQUIRE(wizard.holdProgress(at(1000)) == 0.5 && wizard.step() == 0, "Navigation bar fills while held");
+    wizard.handleEvent({901, ok, false, 0}, live, at(1500));
+    wizard.tick(at(10000));
+    RB_REQUIRE(wizard.step() == 0 && wizard.holdProgress(at(10000)) == 0, "Short navigation press never captures");
+    wizard.handleEvent({902, ok, true, 1}, live, at(11000));
+    RB_REQUIRE(wizard.holdProgress(at(12000)) == 0, "Other controller cannot capture navigation");
+    wizard.handleEvent({901, ok, true, 1}, live, at(12000));
+    wizard.tick(at(13999));
+    RB_REQUIRE(wizard.step() == 0, "Navigation waits full two seconds");
+    wizard.tick(at(14000));
+    RB_REQUIRE(wizard.step() == 1 && wizard.result().ok == PhysicalButton::LeftStick, "Two seconds advances OK to Back");
+    wizard.handleEvent({901, back, true, 1}, live, at(15000));
+    wizard.tick(at(20000));
+    RB_REQUIRE(!wizard.completed(), "Next navigation input cannot capture before previous release");
+    wizard.handleEvent({901, ok, false, 0}, live, at(20001));
+    wizard.handleEvent({901, back, false, 0}, live, at(20002));
+    wizard.handleEvent({901, ok, true, 1}, live, at(21000));
+    wizard.tick(at(24000));
+    RB_REQUIRE(!wizard.completed(), "Same button cannot be both OK and Back");
+    wizard.handleEvent({901, ok, false, 0}, live, at(24001));
+    wizard.handleEvent({901, back, true, 1}, live, at(25000));
+    wizard.resetCapture();
+    wizard.tick(at(30000));
+    RB_REQUIRE(!wizard.completed() && wizard.holdProgress(at(30000)) == 0, "Interrupted navigation hold resets");
+    wizard.handleEvent({901, back, false, 0}, live, at(31000));
+    wizard.handleEvent({901, back, true, 1}, live, at(32000));
+    wizard.tick(at(34000));
+    RB_REQUIRE(!wizard.completed(), "Final navigation button waits for release before saving");
+    wizard.handleEvent({901, back, false, 0}, live, at(34001));
+    RB_REQUIRE(!wizard.completed() && wizard.step() == 2 && wizard.result().back == PhysicalButton::RightStick,
+        "Navigation advances to menu hotkey after stick-click OK and Back");
+    const auto select = PhysicalControl::fromButton(PhysicalButton::Back);
+    const auto menuStart = PhysicalControl::fromButton(PhysicalButton::Start);
+    wizard.handleEvent({901, select, true, 1}, live, at(35000));
+    wizard.handleEvent({901, menuStart, true, 1}, live, at(36000));
+    wizard.tick(at(37999));
+    RB_REQUIRE(!wizard.completed() && wizard.result().menuShortcut.empty(), "Both shortcut buttons must stay held for full two seconds");
+    wizard.tick(at(38000));
+    wizard.handleEvent({901, select, false, 0}, live, at(38001));
+    RB_REQUIRE(!wizard.completed(), "Wait until all shortcut buttons release");
+    wizard.handleEvent({901, menuStart, false, 0}, live, at(38002));
+    RB_REQUIRE(wizard.completed() && wizard.result().menuShortcut == std::vector<PhysicalButton>({PhysicalButton::Back, PhysicalButton::Start}),
+        "Combination is recognized automatically without choosing a capture type");
+}
+
+void testNavigationHotkeyRoutesAcrossSessions() {
+    DeviceRegistry devices;
+    const auto first = makeDualShock4(961, "global_hotkey");
+    const auto second = makeDualShock4(962, "another_hotkey");
+    devices.registerDevice(first);
+    devices.registerDevice(second);
+    PortAssigner assigner;
+    assigner.configure(2, false, devices.connectedDevices());
+    assigner.assignToPort(961, 0);
+    assigner.assignToPort(962, 1);
+    NesAdapter nes;
+    ProfileStoreMemory profiles;
+    auto legacy = MappingProfile::createDefaultForConsole(ConsoleId::Nes, first.controllerTypeKey);
+    legacy.menuShortcut = {PhysicalButton::Guide};
+    profiles.upsert(legacy);
+    InputRouter router;
+    router.setNavigationProfiles({{first.controllerTypeKey, first.individualDeviceKey, PhysicalButton::South,
+        PhysicalButton::East, {PhysicalButton::Back, PhysicalButton::Start}}});
+    for (const auto& game : {"first_game", "second_game"}) {
+        router.configureSession(nes, game);
+        devices.clearAllStates();
+        devices.setButtonState(961, PhysicalButton::Guide, true);
+        router.updateFrame(devices, assigner, profiles);
+        RB_REQUIRE(!router.consumePauseRequest(), "Navigation hotkey overrides legacy per-console shortcut");
+        devices.clearAllStates();
+        devices.setButtonState(961, PhysicalButton::Back, true);
+        devices.setButtonState(962, PhysicalButton::Start, true);
+        router.updateFrame(devices, assigner, profiles);
+        RB_REQUIRE(!router.consumePauseRequest(), "Hotkey combination must come from one controller");
+        devices.setButtonState(961, PhysicalButton::Start, true);
+        router.updateFrame(devices, assigner, profiles);
+        RB_REQUIRE(router.consumePauseRequest() && router.portBitmask(0) == 0, "Global hotkey pauses without leaking chord into gameplay");
+        router.suppressPauseUntilReleased();
+        router.updateFrame(devices, assigner, profiles);
+        RB_REQUIRE(!router.consumePauseRequest(), "Resume does not retrigger held navigation hotkey");
+    }
+}
+
+void testReservedMenuButtonsAndCombinations() {
+    NesAdapter nes;
+    auto target = makeDualShock4(991, "reserved_controls");
+    const auto original = MappingProfile::createDefaultForConsole(ConsoleId::Nes, target.controllerTypeKey);
+    const std::vector<PhysicalButton> reserved {PhysicalButton::South, PhysicalButton::East, PhysicalButton::Touchpad};
+    MappingWizard wizard;
+    wizard.begin(nes, target, original, true, false, reserved, {{PhysicalButton::Back, PhysicalButton::Start}});
+    for (const auto& [action, control] : wizard.workingProfile().bindings)
+        RB_REQUIRE(control.kind != PhysicalControlKind::Button || std::find(reserved.begin(), reserved.end(), control.button) == reserved.end(),
+            "Explicitly reserved single-button bindings are removed from the proposed layout");
+    const auto start = MappingWizard::Clock::now();
+    const auto at = [&](int ms) { return start + std::chrono::milliseconds(ms); };
+    for (auto button : reserved) {
+        wizard.handleEvent({991, PhysicalControl::fromButton(button), true, 1}, at(0));
+        wizard.tick(at(2000));
+        wizard.handleEvent({991, PhysicalControl::fromButton(button), false, 0}, at(2001));
+        RB_REQUIRE(wizard.currentStepIndex() == 0 && wizard.state() == WizardState::WaitingForInput,
+            "Reserved buttons cannot capture a gameplay action even with full hold");
+    }
+    const auto select = PhysicalControl::fromButton(PhysicalButton::Back);
+    const auto menuStart = PhysicalControl::fromButton(PhysicalButton::Start);
+    wizard.handleEvent({991, select, true, 1}, at(3000));
+    wizard.handleEvent({991, menuStart, true, 1}, at(3500));
+    wizard.tick(at(6000));
+    RB_REQUIRE(wizard.currentStepIndex() == 0 && wizard.lastStatusMessage().find("combination reserved") != std::string::npos,
+        "Holding the menu combination cancels the tentative mapping");
+    wizard.handleEvent({991, menuStart, false, 0}, at(6001));
+    wizard.tick(at(9000));
+    RB_REQUIRE(wizard.currentStepIndex() == 0, "Partial chord release cannot assign the still-held member");
+    wizard.handleEvent({991, select, false, 0}, at(9001));
+    wizard.handleEvent({991, select, true, 1}, at(10000));
+    wizard.tick(at(12000));
+    wizard.handleEvent({991, select, false, 0}, at(12001));
+    RB_REQUIRE(wizard.workingProfile().bindingFor(ActionId::DPadUp) == select, "A combination member can be mapped individually");
+    wizard.handleEvent({991, menuStart, true, 1}, at(13000));
+    wizard.tick(at(15000));
+    wizard.handleEvent({991, menuStart, false, 0}, at(15001));
+    RB_REQUIRE(wizard.workingProfile().bindingFor(ActionId::DPadDown) == menuStart, "Other combination member also remains individually available");
+    wizard.cancel();
+    RB_REQUIRE(wizard.resultProfile().bindingFor(ActionId::A) == original.bindingFor(ActionId::A), "Cancel restores original layout including reserved old bindings");
+}
+
+void testNavigationNeutralReleaseForRawReceiverAliases() {
+    NavigationWizard wizard;
+    DeviceIdentity device;
+    device.runtimeId = 833;
+    DeviceLiveState live;
+    live.connected = true;
+    const auto raw = PhysicalControl::fromRawButton(1);
+    live.buttons[static_cast<std::size_t>(raw.button)] = true;
+    live.buttons[static_cast<std::size_t>(PhysicalButton::South)] = true; // Compatibility alias, no independent capture event.
+    wizard.begin(device, live);
+    live.buttons.fill(false);
+    const auto now = NavigationWizard::Clock::now();
+    wizard.handleEvent({833, raw, false, 0}, live, now);
+    live.buttons[static_cast<std::size_t>(raw.button)] = true;
+    live.buttons[static_cast<std::size_t>(PhysicalButton::South)] = true;
+    wizard.handleEvent({833, raw, true, 1}, live, now);
+    wizard.tick(now + std::chrono::seconds(2));
+    RB_REQUIRE(wizard.step() == 1, "Named receiver aliases cannot leave navigation waiting for a release event that never arrives");
+    live.buttons.fill(false);
+    wizard.handleEvent({833, raw, false, 0}, live, now + std::chrono::seconds(3));
+    const auto back = PhysicalControl::fromRawButton(2);
+    live.buttons[static_cast<std::size_t>(back.button)] = true;
+    wizard.handleEvent({833, back, true, 1}, live, now + std::chrono::seconds(4));
+    wizard.tick(now + std::chrono::seconds(6));
+    RB_REQUIRE(wizard.step() == 2, "Completed raw captures release compatibility aliases correctly");
+}
+
 void runAll() {
+    testNavigationNeutralReleaseForRawReceiverAliases();
+    testReservedMenuButtonsAndCombinations();
+    testNavigationHotkeyRoutesAcrossSessions();
+    testNavigationContinuousTwoSecondHold();
+    testContinuousTwoSecondHold();
+    testMenuShortcutCaptureAndRouting();
+    testSelectStartCaptureStickClicks();
+    testOptionalAnalogDpadMappingAndRouting();
     testTwoIdenticalDualShock4IndependentProfilesAndAnyP1();
     testFourPlayerOccupiedSwapDisconnectAndReconnect();
     testWizardCaptureReleaseDriftConflictAndCancel();

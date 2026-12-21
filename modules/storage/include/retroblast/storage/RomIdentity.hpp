@@ -16,6 +16,7 @@ struct RomIdentity {
     std::string contentSha256;   // Full 64-hex lowercase SHA-256 of ROM payload
     std::string displayTitle;
     std::filesystem::path filePath;
+    std::string archiveMember;   // Relative ROM path within a ZIP; empty for plain ROMs.
     std::string resourceUri;     // Canonical KitFS URI (file://, webdav://, ftp://, smb://, ...)
     adapters::ConsoleId console { adapters::ConsoleId::Nes };
     adapters::Region detectedRegion { adapters::Region::Ntsc };
@@ -26,6 +27,11 @@ struct RomIdentity {
 
     std::string effectiveUri() const;
 };
+
+struct PreparedRom;
+RomIdentity describeRomResource(const kitfs::Resource& resource, adapters::ConsoleId console,
+    std::uint64_t sizeBytes = 0, std::string_view archiveMember = {});
+RomIdentity identifyPreparedRom(const PreparedRom& prepared, const kitfs::Resource& resource, adapters::ConsoleId console);
 
 std::string sha256Hex(const std::uint8_t* data, std::size_t size);
 std::string sha256Hex(const std::vector<std::uint8_t>& bytes);
@@ -51,7 +57,8 @@ bool identifyRomResource(
     const kitfs::Resource& resource,
     adapters::ConsoleId console,
     RomIdentity& outIdentity,
-    std::string* errorOut = nullptr
+    std::string* errorOut = nullptr,
+    std::string_view archiveMember = {}
 );
 
 } // namespace retroblast::storage

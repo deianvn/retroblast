@@ -82,7 +82,17 @@ set(KIT2D_BUILD_COLLISION_EDITOR OFF CACHE BOOL "Disable kit2d collision editor"
 set(_retroblast_saved_build_testing "${BUILD_TESTING}")
 set(BUILD_TESTING OFF CACHE BOOL "Temporarily disable subproject tests" FORCE)
 
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/kit2d/CMakeLists.txt")
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../kit2d/CMakeLists.txt")
+    if(ANDROID)
+        set(KIT2D_BUILD_TEXT ON CACHE BOOL "Use smooth KitFS browser fonts" FORCE)
+    else()
+        find_package(SDL3_ttf 3.2 CONFIG QUIET)
+    endif()
+    if(TARGET SDL3_ttf::SDL3_ttf)
+        set(KIT2D_BUILD_TEXT ON CACHE BOOL "Use smooth KitFS browser fonts" FORCE)
+    endif()
+    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../kit2d" kit2d-build EXCLUDE_FROM_ALL)
+elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/kit2d/CMakeLists.txt")
     add_subdirectory(third_party/kit2d EXCLUDE_FROM_ALL)
 else()
     include(FetchContent)
@@ -146,6 +156,7 @@ function(retroblast_enable_warnings target)
 endfunction()
 
 find_package(Threads REQUIRED)
+find_package(ZLIB REQUIRED)
 
 # -----------------------------------------------------------------------------
 # Module 1: console-adapters
@@ -153,6 +164,7 @@ find_package(Threads REQUIRED)
 add_library(retroblast_console_adapters STATIC
     modules/console-adapters/src/CoreRegistry.cpp
     modules/console-adapters/src/NesAdapter.cpp
+    modules/console-adapters/src/StandardConsoleAdapter.cpp
 )
 target_include_directories(retroblast_console_adapters PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/modules/console-adapters/include"
@@ -184,9 +196,11 @@ add_library(retroblast_storage STATIC
     modules/storage/src/StorageLayout.cpp
     modules/storage/src/AtomicFile.cpp
     modules/storage/src/RomIdentity.cpp
+    modules/storage/src/RomContent.cpp
     modules/storage/src/CheatStore.cpp
     modules/storage/src/ProfileStore.cpp
     modules/storage/src/SaveManager.cpp
+    modules/storage/src/EmulatorSettings.cpp
     modules/storage/src/CoreStorageConfig.cpp
     modules/storage/src/LibraryIndex.cpp
 )
@@ -195,6 +209,7 @@ target_include_directories(retroblast_storage PUBLIC
 )
 target_link_libraries(retroblast_storage PUBLIC
     KitFS::kitfs
+    ZLIB::ZLIB
     retroblast_console_adapters
     retroblast_input
 )
@@ -204,6 +219,7 @@ retroblast_enable_warnings(retroblast_storage)
 # Module 4: emulation-host
 # -----------------------------------------------------------------------------
 add_library(retroblast_emulation_host STATIC
+    modules/emulation-host/src/CoreFileSystem.cpp
     modules/emulation-host/src/CoreBackend.cpp
     modules/emulation-host/src/AudioRingBuffer.cpp
     modules/emulation-host/src/LibretroHost.cpp
@@ -213,6 +229,7 @@ target_include_directories(retroblast_emulation_host PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/modules/emulation-host/include"
 )
 target_link_libraries(retroblast_emulation_host PUBLIC
+    KitFS::kitfs
     libretro_headers
     retroblast_console_adapters
     retroblast_input
@@ -268,8 +285,13 @@ add_library(retroblast_frontend_tv STATIC
     modules/frontend-tv/src/FocusGraph.cpp
     modules/frontend-tv/src/BitmapFont.cpp
     modules/frontend-tv/src/ControllerDiagram.cpp
+    modules/frontend-tv/src/ControllerConfiguration.cpp
     modules/frontend-tv/src/GameGenieKeyboard.cpp
     modules/frontend-tv/src/TvFrontendApp.cpp
+    modules/frontend-tv/src/ConsoleMenus.cpp
+    modules/frontend-tv/src/SaveHistoryMenu.cpp
+    modules/frontend-tv/src/PauseMenu.cpp
+    modules/frontend-tv/src/NavigationSetup.cpp
 )
 target_include_directories(retroblast_frontend_tv PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/modules/frontend-tv/include"
@@ -310,6 +332,7 @@ if(RETROBLAST_BUILD_FCEUMM AND NOT RETROBLAST_STATIC_CORES)
     )
 endif()
 retroblast_enable_warnings(retroblast)
+include(cmake/BuildAdditionalCores.cmake)
 
 # -----------------------------------------------------------------------------
 # Tests
@@ -323,6 +346,16 @@ if(RETROBLAST_BUILD_TESTS)
         retroblast_enable_warnings(${target})
         add_test(NAME ${target} COMMAND ${target})
     endfunction()
+
+    retroblast_add_test(retroblast_console_tests tests/ConsoleSupportTests.cpp)
+    target_link_libraries(retroblast_console_tests PRIVATE retroblast_emulation_host retroblast_storage)
+    set_tests_properties(retroblast_console_tests PROPERTIES TIMEOUT 30)
+    if(TARGET retroblast_additional_cores AND NOT CMAKE_CROSSCOMPILING)
+        add_dependencies(retroblast_console_tests retroblast_additional_cores)
+        target_compile_definitions(retroblast_console_tests PRIVATE
+            RETROBLAST_TEST_CORE_DIRECTORY="${CMAKE_CURRENT_BINARY_DIR}/cores"
+            RETROBLAST_TEST_CORE_SUFFIX="${CMAKE_SHARED_LIBRARY_SUFFIX}")
+    endif()
 
     retroblast_add_test(retroblast_input_tests tests/InputRoutingTests.cpp)
     target_link_libraries(retroblast_input_tests PRIVATE

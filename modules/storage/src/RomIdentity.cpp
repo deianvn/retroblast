@@ -1,4 +1,6 @@
 #include "retroblast/storage/RomIdentity.hpp"
+#include "retroblast/storage/RomContent.hpp"
+#include <kitfs/FileSystem.hpp>
 #include "retroblast/storage/AtomicFile.hpp"
 
 #include <kitfs/Uri.hpp>
@@ -212,6 +214,10 @@ bool identifyNesRomFile(
     RomIdentity& outIdentity,
     std::string* errorOut
 ) {
+    if (isZipRom(filePath.string())) {
+        kitfs::FileSystem fs;
+        return identifyRomResource(fs.resource(kitfs::Uri::fromLocalPath(filePath)), adapters::ConsoleId::Nes, outIdentity, errorOut);
+    }
     std::vector<std::uint8_t> bytes;
     if (!readFileBytes(filePath, bytes, 32u * 1024u * 1024u, errorOut)) {
         return false;
@@ -232,7 +238,8 @@ bool identifyRomResource(
     const kitfs::Resource& resource,
     adapters::ConsoleId console,
     RomIdentity& outIdentity,
-    std::string* errorOut
+    std::string* errorOut,
+    std::string_view archiveMember
 ) {
     if (!resource.valid()) {
         if (errorOut) {
@@ -241,38 +248,65 @@ bool identifyRomResource(
         return false;
     }
 
-    auto bytesRes = resource.readAll(32u * 1024u * 1024u);
-    if (!bytesRes) {
-        if (errorOut) {
-            *errorOut = bytesRes.error().message;
-        }
+    auto prepared = prepareRomResource(resource, console, archiveMember);
+    if (!prepared) {
+        if (errorOut) *errorOut = prepared.error().message;
         return false;
     }
+    outIdentity = identifyPreparedRom(*prepared, resource, console);
+    return true;
+}
 
+RomIdentity describeRomResource(const kitfs::Resource& resource, adapters::ConsoleId console,
+    std::uint64_t sizeBytes, std::string_view archiveMember) {
+    RomIdentity identity;
+    identity.console = console;
+    identity.resourceUri = resource.uriString();
+    identity.filePath = resource.uri().toLocalPath().value_or(std::filesystem::path {});
+    identity.archiveMember = archiveMember;
+    const std::filesystem::path name = archiveMember.empty() ? resource.displayName() : std::string(archiveMember);
+    identity.displayTitle = name.stem().string();
+    identity.detectedRegion = inferRegionFromFilename(name.filename().string());
+    identity.sizeBytes = sizeBytes;
+    identity.gameId = "source_" + sha256Hex(std::vector<std::uint8_t>(identity.resourceUri.begin(), identity.resourceUri.end())).substr(0, 16);
+    if (!archiveMember.empty()) {
+        const auto key = identity.resourceUri + "\n" + std::string(archiveMember);
+        identity.gameId = "source_" + sha256Hex(std::vector<std::uint8_t>(key.begin(), key.end())).substr(0, 16);
+    }
+    return identity;
+}
+
+RomIdentity identifyPreparedRom(const PreparedRom& prepared, const kitfs::Resource& resource, adapters::ConsoleId console) {
+    RomIdentity identity;
+    const auto& bytes = prepared.bytes;
     const auto localPathOpt = resource.uri().toLocalPath();
     const std::string decodedName = resource.displayName();
-    const std::filesystem::path nameHint = localPathOpt.has_value()
-        ? *localPathOpt
-        : std::filesystem::path { decodedName };
+    const std::filesystem::path nameHint = prepared.archiveMember.empty()
+        ? (localPathOpt ? *localPathOpt : std::filesystem::path(decodedName))
+        : std::filesystem::path(prepared.archiveMember);
 
-    if (console == adapters::ConsoleId::Nes) {
-        outIdentity = identifyNesRomBytes(*bytesRes, nameHint);
+    if (bytes.empty()) {
+        auto metadata = resource.stat();
+        identity = describeRomResource(resource, console, metadata ? metadata->size : 0, prepared.archiveMember);
+    } else if (console == adapters::ConsoleId::Nes) {
+        identity = identifyNesRomBytes(bytes, nameHint);
     } else {
-        outIdentity = RomIdentity {};
-        outIdentity.console = console;
-        outIdentity.displayTitle = nameHint.stem().string();
-        if (outIdentity.displayTitle.empty()) {
-            outIdentity.displayTitle = decodedName.empty() ? "Untitled Game" : decodedName;
+        identity = RomIdentity {};
+        identity.console = console;
+        identity.displayTitle = nameHint.stem().string();
+        if (identity.displayTitle.empty()) {
+            identity.displayTitle = decodedName.empty() ? "Untitled Game" : decodedName;
         }
-        outIdentity.sizeBytes = bytesRes->size();
-        outIdentity.detectedRegion = inferRegionFromFilename(nameHint.filename().string());
-        outIdentity.contentSha256 = sha256Hex(*bytesRes);
-        outIdentity.gameId = outIdentity.contentSha256.substr(0, 16);
+        identity.sizeBytes = bytes.size();
+        identity.detectedRegion = inferRegionFromFilename(nameHint.filename().string());
+        identity.contentSha256 = sha256Hex(bytes);
+        identity.gameId = identity.contentSha256.substr(0, 16);
     }
 
-    outIdentity.resourceUri = resource.uriString();
-    outIdentity.filePath = localPathOpt.value_or(std::filesystem::path {});
-    return true;
+    identity.archiveMember = prepared.archiveMember;
+    identity.resourceUri = resource.uriString();
+    identity.filePath = localPathOpt.value_or(std::filesystem::path {});
+    return identity;
 }
 
 } // namespace retroblast::storage

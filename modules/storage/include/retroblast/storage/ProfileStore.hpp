@@ -1,6 +1,7 @@
 #pragma once
 
 #include "retroblast/input/MappingProfile.hpp"
+#include "retroblast/input/NavigationProfile.hpp"
 #include "retroblast/input/PortAssigner.hpp"
 #include "retroblast/storage/StorageLayout.hpp"
 
@@ -12,6 +13,9 @@ namespace retroblast::storage {
 class ProfileStore {
 public:
     explicit ProfileStore(StorageLayout layout);
+
+    bool saveNavigationProfiles(const std::vector<input::NavigationProfile>& profiles, std::string* errorOut = nullptr) const;
+    std::vector<input::NavigationProfile> loadNavigationProfiles(std::string* errorOut = nullptr) const;
 
     bool saveProfiles(
         const std::vector<input::MappingProfile>& profiles,

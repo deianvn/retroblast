@@ -79,3 +79,17 @@ targets/android-tv/local.properties
 ._*
 Thumbs.db
 Desktop.ini
+
+# Python build helpers
+__pycache__/
+*.pyc
+
+# Private release signing and production service configuration
+*.keystore
+*.jks
+*.p12
+*.pfx
+keystore.properties
+signing.properties
+google-services.json
+GoogleService-Info.plist

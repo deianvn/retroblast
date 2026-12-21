@@ -4,12 +4,51 @@
 
 namespace retroblast::input {
 
+bool MappingProfile::isMenuShortcutHeld(const DeviceLiveState& live) const noexcept {
+    if (!live.connected) return false;
+    auto held = [&](PhysicalButton button) {
+        const auto index = static_cast<std::size_t>(button);
+        return index < live.buttons.size() && live.buttons[index];
+    };
+    if (!menuShortcut.empty()) return std::all_of(menuShortcut.begin(), menuShortcut.end(), held);
+    return held(pauseButton) || (allowStartSelectPauseChord && held(PhysicalButton::Start) && held(PhysicalButton::Back));
+}
+
+std::string MappingProfile::menuShortcutLabel() const {
+    if (menuShortcut.empty()) {
+        return PhysicalControl::fromButton(pauseButton).displayLabel(controllerTypeKey) +
+            (allowStartSelectPauseChord ? " OR Select + Start" : "");
+    }
+    std::string result;
+    for (const auto button : menuShortcut) {
+        if (!result.empty()) result += " + ";
+        result += PhysicalControl::fromButton(button).displayLabel(controllerTypeKey);
+    }
+    return result;
+}
+
 std::optional<PhysicalControl> MappingProfile::bindingFor(adapters::ActionId action) const {
     const auto it = bindings.find(action);
     if (it == bindings.end()) {
         return std::nullopt;
     }
     return it->second;
+}
+
+bool MappingProfile::hasAnalogDpadBindings() const noexcept { return hasAnalogStickBindings(false); }
+
+bool MappingProfile::hasAnalogStickBindings(bool rightStick) const noexcept {
+    using A = adapters::ActionId;
+    const auto up = bindingFor(rightStick ? A::RightAnalogUp : A::AnalogUp), down = bindingFor(rightStick ? A::RightAnalogDown : A::AnalogDown);
+    const auto left = bindingFor(rightStick ? A::RightAnalogLeft : A::AnalogLeft), right = bindingFor(rightStick ? A::RightAnalogRight : A::AnalogRight);
+    if (!up || !down || !left || !right) return false;
+    for (const auto& direction : {*up, *down, *left, *right})
+        if (direction.kind != PhysicalControlKind::AxisPositive &&
+            direction.kind != PhysicalControlKind::AxisNegative) return false;
+    const bool sameStick = (up->axis == PhysicalAxis::LeftY && left->axis == PhysicalAxis::LeftX) ||
+        (up->axis == PhysicalAxis::RightY && left->axis == PhysicalAxis::RightX);
+    return sameStick && up->axis == down->axis && left->axis == right->axis &&
+        up->kind != down->kind && left->kind != right->kind;
 }
 
 std::optional<adapters::ActionId> MappingProfile::findConflict(
@@ -50,6 +89,39 @@ MappingProfile MappingProfile::createDefaultForConsole(
     profile.bindings[adapters::ActionId::TurboB] = PhysicalControl::fromButton(PhysicalButton::North);
     profile.bindings[adapters::ActionId::TurboA] = PhysicalControl::fromButton(PhysicalButton::East);
 
+    using A = adapters::ActionId;
+    if (console != adapters::ConsoleId::Nes) {
+        profile.bindings.erase(A::TurboB); profile.bindings.erase(A::TurboA);
+        const auto button = [&](A action, PhysicalButton physical) { profile.bindings[action] = PhysicalControl::fromButton(physical); };
+        button(A::B, PhysicalButton::South); button(A::A, PhysicalButton::East);
+        button(A::Y, PhysicalButton::West); button(A::X, PhysicalButton::North);
+        button(A::L, PhysicalButton::LeftShoulder); button(A::R, PhysicalButton::RightShoulder);
+        button(A::L3, PhysicalButton::LeftStick); button(A::R3, PhysicalButton::RightStick);
+        profile.bindings[A::L2] = PhysicalControl::fromAxis(PhysicalAxis::LeftTrigger, true);
+        profile.bindings[A::R2] = PhysicalControl::fromAxis(PhysicalAxis::RightTrigger, true);
+        if (console == adapters::ConsoleId::Genesis) {
+            button(A::A, PhysicalButton::West); button(A::B, PhysicalButton::South);
+            button(A::R, PhysicalButton::East); button(A::X, PhysicalButton::LeftShoulder);
+            button(A::Y, PhysicalButton::North); button(A::Z, PhysicalButton::RightShoulder);
+        }
+        if (console == adapters::ConsoleId::PlayStation || console == adapters::ConsoleId::N64) {
+            const A directions[] = {A::AnalogUp,A::AnalogDown,A::AnalogLeft,A::AnalogRight,
+                A::RightAnalogUp,A::RightAnalogDown,A::RightAnalogLeft,A::RightAnalogRight};
+            for (unsigned i = 0; i < (console == adapters::ConsoleId::PlayStation ? 8u : 4u); ++i) {
+                const auto axis = i < 4 ? (i < 2 ? PhysicalAxis::LeftY : PhysicalAxis::LeftX)
+                    : (i < 6 ? PhysicalAxis::RightY : PhysicalAxis::RightX);
+                profile.bindings[directions[i]] = PhysicalControl::fromAxis(axis, i % 2 == 1);
+            }
+        }
+        if (console == adapters::ConsoleId::N64) {
+            button(A::A, PhysicalButton::South); button(A::B, PhysicalButton::West);
+            profile.bindings[A::Z] = PhysicalControl::fromAxis(PhysicalAxis::LeftTrigger, true);
+            profile.bindings[A::CameraUp] = PhysicalControl::fromAxis(PhysicalAxis::RightY, false);
+            profile.bindings[A::CameraDown] = PhysicalControl::fromAxis(PhysicalAxis::RightY, true);
+            profile.bindings[A::CameraLeft] = PhysicalControl::fromAxis(PhysicalAxis::RightX, false);
+            profile.bindings[A::CameraRight] = PhysicalControl::fromAxis(PhysicalAxis::RightX, true);
+        }
+    }
     return profile;
 }
 
@@ -86,29 +158,34 @@ bool ProfileStoreMemory::remove(
 }
 
 MappingProfile ProfileStoreMemory::resolve(
-    adapters::ConsoleId console,
-    const DeviceIdentity& device,
-    const std::string& gameId
+    adapters::ConsoleId console, const DeviceIdentity& device, const std::string& gameId
 ) const {
+    if (const auto* configured = findConfigured(console, device, gameId)) return *configured;
+    return MappingProfile::createDefaultForConsole(console, device.controllerTypeKey);
+}
+
+const MappingProfile* ProfileStoreMemory::findConfigured(
+    adapters::ConsoleId console, const DeviceIdentity& device, const std::string& gameId
+) const noexcept {
     if (!device.individualDeviceKey.empty() && !gameId.empty()) {
         if (const auto* match = findExact(console, device.controllerTypeKey, device.individualDeviceKey, gameId)) {
-            return *match;
+            return match;
         }
     }
     if (!device.individualDeviceKey.empty()) {
         if (const auto* match = findExact(console, device.controllerTypeKey, device.individualDeviceKey, "")) {
-            return *match;
+            return match;
         }
     }
     if (!gameId.empty()) {
         if (const auto* match = findExact(console, device.controllerTypeKey, "", gameId)) {
-            return *match;
+            return match;
         }
     }
     if (const auto* match = findExact(console, device.controllerTypeKey, "", "")) {
-        return *match;
+        return match;
     }
-    return MappingProfile::createDefaultForConsole(console, device.controllerTypeKey);
+    return nullptr;
 }
 
 void ProfileStoreMemory::replaceAll(std::vector<MappingProfile> profiles) {

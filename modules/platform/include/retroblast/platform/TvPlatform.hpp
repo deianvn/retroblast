@@ -61,6 +61,7 @@ struct PlatformFrameEvents {
     bool quitRequested { false };
     bool enteredBackground { false };
     bool enteredForeground { false };
+    int verticalNavigation { 0 };
     std::vector<PlatformUiEvent> uiEvents;
     std::vector<input::WizardCaptureEvent> wizardEvents;
     std::vector<input::DeviceIdentity> connectedDevices;
@@ -96,10 +97,13 @@ public:
     );
     void shutdown();
 
+    using NavigationResolver = std::function<std::optional<UiCommand>(input::DeviceRuntimeId, input::PhysicalButton)>;
+    void setNavigationResolver(NavigationResolver resolver) { navigationResolver_ = std::move(resolver); }
     PlatformFrameEvents pollEvents(input::DeviceRegistry& registry, bool textEntryActive = false);
 
     // Emulator streaming video texture upload and presentation on the active SDL_Renderer.
     void uploadEmulatorFrame(const host::VideoFrame& frame);
+    void setVideoFiltering(bool linear);
     void renderEmulatorFrame(int dstX, int dstY, int dstW, int dstH);
     bool hasEmulatorTexture() const noexcept { return emulatorTexture_ != nullptr; }
 
@@ -115,6 +119,8 @@ public:
     SDL_Window* sdlWindow() const noexcept;
 
 private:
+    UiCommand navigationCommand(input::DeviceRuntimeId device, input::PhysicalButton button, UiCommand fallback) const;
+    NavigationResolver navigationResolver_;
     void openGamepad(SDL_JoystickID id, input::DeviceRegistry& registry, PlatformFrameEvents& out);
     void closeGamepad(SDL_JoystickID id, input::DeviceRegistry& registry, PlatformFrameEvents& out);
     void openRawJoystick(SDL_JoystickID id, input::DeviceRegistry& registry, PlatformFrameEvents& out);
@@ -126,6 +132,7 @@ private:
     std::unique_ptr<kit2d::Window> window_;
     kit2d::Graphics graphics_;
 
+    bool linearFiltering_ { false };
     SDL_Texture* emulatorTexture_ { nullptr };
     std::uint32_t textureWidth_ { 0 };
     std::uint32_t textureHeight_ { 0 };

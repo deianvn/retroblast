@@ -10,6 +10,7 @@
 #include "retroblast/input/MappingProfile.hpp"
 #include "retroblast/input/PortAssigner.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <thread>
@@ -71,6 +72,8 @@ void testMockCoreLifecycleCheatsSavesAndThreading() {
     RB_REQUIRE(host.loadCore(MockNesCore::create(), *nes, *coreDesc, cfg, &err), "Load mock core: " + err);
     RB_REQUIRE(MockNesCore::state().initCount == 1, "retro_init called once");
 
+    RB_REQUIRE(!host.requiresContentFile("NoFile.NES") && !host.requiresContentFile("NoFile.unif"),
+        "FCEUmm content override accepts raw ROM bytes despite its default full-path requirement");
     const auto rom = makeBootableSyntheticNesRom();
     RB_REQUIRE(host.loadRom("synthetic_pal.nes", rom, &err), "Load ROM: " + err);
     RB_REQUIRE(host.timingInfo().detectedRegion == Region::Pal, "PAL region option honored");
@@ -146,6 +149,19 @@ void testRealFceummCoreIntegration() {
     cfg.preferredRegion = Region::Ntsc;
     RB_REQUIRE(host.loadCore(std::move(backend), *nes, *coreDesc, cfg, &err), "Init real FCEUmm: " + err);
 
+    auto definitions = host.coreOptionDefinitions();
+    const auto palette = std::find_if(definitions.begin(), definitions.end(), [](const auto& option) {
+        return option.key == "fceumm_palette";
+    });
+    RB_REQUIRE(palette != definitions.end() && palette->category == "video" && palette->values.size() > 2,
+        "Real core advertises video categories, labels and allowed palette values before ROM load");
+    RB_REQUIRE(!palette->label.empty() && !palette->description.empty(), "Core option descriptions retained");
+    host.setCoreOption(palette->key, palette->values[1].first);
+    const auto updated = host.coreOptionDefinitions();
+    const auto selected = std::find_if(updated.begin(), updated.end(), [](const auto& option) { return option.key == "fceumm_palette"; });
+    RB_REQUIRE(selected->currentValue == palette->values[1].first, "Updated palette value reported to frontend");
+    RB_REQUIRE(!host.requiresContentFile("NoFile.NES") && !host.requiresContentFile("NoFile.unif"),
+        "FCEUmm content override accepts raw ROM bytes despite its default full-path requirement");
     const auto rom = makeBootableSyntheticNesRom();
     RB_REQUIRE(host.loadRom("synthetic_boot.nes", rom, &err), "Load synthetic iNES ROM into real FCEUmm: " + err);
 

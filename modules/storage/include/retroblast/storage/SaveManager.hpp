@@ -64,6 +64,14 @@ public:
         std::string* errorOut = nullptr
     ) const;
 
+    // Each append allocates a fresh ID, commits atomically, then removes the oldest entries.
+    std::optional<int> appendSaveState(adapters::ConsoleId console, SaveStateRecord record,
+        std::size_t limit = 20, std::string* errorOut = nullptr) const;
+    bool pruneSaveStates(adapters::ConsoleId console, const std::string& gameId,
+        std::size_t limit, std::string* errorOut = nullptr) const;
+    bool pruneConsoleSaveStates(adapters::ConsoleId console, std::size_t limit,
+        std::string* errorOut = nullptr) const;
+
     std::optional<SaveStateRecord> readSaveState(
         adapters::ConsoleId console,
         const std::string& gameId,

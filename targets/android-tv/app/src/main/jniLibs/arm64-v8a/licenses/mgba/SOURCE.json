@@ -1,0 +1,7 @@
+{
+  "id": "mgba",
+  "repository": "https://github.com/libretro/mgba.git",
+  "revision": "0756cfb071bf1031b60777cfa02efa360a015c32",
+  "library": "mgba_libretro",
+  "license": "MPL-2.0"
+}

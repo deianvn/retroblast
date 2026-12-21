@@ -1,0 +1,7 @@
+{
+  "id": "bsnes2014",
+  "repository": "https://github.com/libretro/bsnes2014.git",
+  "revision": "3c1394e042ee444c8248e1b9210e14ea55e836e9",
+  "library": "bsnes2014_performance_libretro",
+  "license": "GPL-3.0"
+}
