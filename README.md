@@ -1,6 +1,10 @@
 # RetroBlast — TV Emulator Frontend
 
-Licensed under **GPL-3.0-or-later**. See [LICENSE](LICENSE), [NOTICE](NOTICE) and
+**AI agents and tutorial authors:** start with the maintained
+[menu reference and step-by-step tutorial guide](README_AGENTS.md).
+[AGENTS.md](AGENTS.md) requires keeping it synchronized with menu changes.
+
+Original code licensed under **GPL-2.0-only**. See [LICENSE](LICENSE), [NOTICE](NOTICE) and
 [third-party licenses and redistribution instructions](docs/LICENSES.md).
 
 KitFS ROM browsing filters files using the selected console adapter's supported
@@ -13,26 +17,35 @@ A controller-first, multi-console emulator frontend built for the living room (*
 
 ## Highlights
 
-- **Shared C++20 + SDL3 + `kit2d` v0.7 + `KitFS` architecture**: Uses `kit2d` (`v0.7`, `KIT2D_BACKEND=external`) for portable 2D UI/viewport primitives and `KitFS` (`KitFS::kitfs` + `KitFS::ui`) for protocol-agnostic Local / WebDAV / FTP / SMB file browsing, direct ROM reading, and per-core ROM folder configuration while keeping libretro emulation timing, GPU streaming frames, audio pacing, and raw multi-gamepad discovery decoupled in RetroBlast's own host and platform layers.
+- **Shared C++20 libraries**: Kit2D owns rendering, texture uploads, audio output, device discovery and input. RetroBlast maps controls, schedules emulation and paces audio. KitFS (`KitFS::core` + `KitFS::ui`) provides local and remote ROM access, filtering, Play actions and directory selection.
 - **Bundled NES core (`libretro-fceumm`)**: Supports dynamic loading (`.dylib` / `.so` / tvOS `.framework`) and static linkage (`-DRETROBLAST_STATIC_CORES=ON`).
 - **Non-negotiable living-room UX foundations**:
   - Consistent 28-pixel menu text (twice the former standard size), taller rows, width-aware UTF-8 labels and responsive paging, including the KitFS source browser.
-  - Vertical starting menu: NES, SNES, Sega Genesis, Nintendo 64, PlayStation, Game Boy Advance, Game Boy and Game Boy Color, followed by a separated **Reconfigure Navigation** entry at the bottom. Choose a console to load its default core and open **ROMs / Configure Controller / Video / Settings**. Default native builds bundle FCEUmm, bsnes 2014 Performance, BlastEm, mGBA, SwanStation and ParaLLEl-N64.
+  - Vertical starting menu: NES, SNES, Sega Genesis, Nintendo 64, PlayStation and Game Boy (GB/GBC/GBA), followed by a separated **Reconfigure Navigation** entry at the bottom. Choose a console to load its default core and open **ROMs / Configure Controller / Video / Settings**. Default native builds bundle FCEUmm, Supafaust, ares Mega Drive, mGBA, Beetle PSX, PCSX-ReARMed and Mupen64Plus-Next with accelerated GLideN64.
   - Lists use the available page height instead of a fixed entry limit, with space reserved for an open cheat keyboard.
   - **ROMs**: highlighted full list, Up/Down to select, Right/Left for next/previous page, and **Change Source Directory** (also the Menu shortcut) using KitFS Local / WebDAV / FTP / SMB sources. Listings use directory metadata only; ROM contents and identity are read when a game is selected. Plain ROMs and ZIPs (stored or deflated, including nested filenames) load from their original source into memory; ZIPs with multiple games show a game picker. The bundled FCEUmm core accepts raw ROM bytes. File-based cores with libretro VFS support stream seekable remote files directly through KitFS, including PlayStation CUE track companions. Other file-based cores use a session temporary file; local files stay at their source. No ROM is imported into app storage. Saves remain tied to the decompressed ROM identity, shared by plain and zipped copies.
   - **Video**: per-core saved aspect ratio, integer scaling, nearest/linear filtering, plus the core's advertised video, graphics, system and accuracy options (palette, overscan, NTSC filtering, sprite limits, etc., according to core capabilities). Settings that initialize at ROM load apply on the next launch.
-  - New gamepads immediately enter a separate three-step **Navigation** setup for OK, Back and the in-game menu hotkey, each captured by a continuous two-second hold with a filling progress bar. Profiles persist independently of emulator bindings; known controllers reuse their saved navigation on reconnect. During gameplay, setup pauses the game, then opens player-side assignment and returns to the pause dialog; gameplay resumes only when requested.
-  - **Configure Controller** detects the entering gamepad and shows two sections on the same page: **Buttons** above and **Analog** below. Up/Down selects a section; OK starts its independent wizard inline. Both diagrams remain visible. Button diagrams omit analog sticks; NES/SNES/Sega/GB/GBC/GBA and N64 show one stick in the analog section, PS1 shows two. PS1 stick clicks (L3/R3) are configured with the sticks. Two-second holds, release protection and a separate review/save apply to each section. Saving or cancelling one preserves the other's bindings. Select and Start remain last in the buttons wizard. Keyboard Escape / remote Back cancels the active wizard; Left/Right moves back/skips.
+  - Hold any navigation direction to keep moving through menus, game lists, settings and the file browser. A single press moves once; after 350 ms, movement repeats every 85 ms and stops when released. Works with configured D-pads, sticks, keyboards and remotes; controller setup retains its two-second capture behavior.
+  - A connected keyboard provides two independent controllers: **Keyboard 1 (Left)** and **Keyboard 2 (Right)**. Open **Configure Controller** using the keyboard to see both setup sections; press OK on a gamepad there to configure that gamepad instead. Record each key with the same two-second hold and release; the last release saves automatically. Escape cancels, F1 returns to the previous prompt and F2 skips. Keys already used by the other keyboard side are protected from accidental overlap.
+  - Keyboard defaults: Keyboard 1 uses **WASD**, **F/G**, **R/T** (NES turbo), **1/2** (Select/Start); Keyboard 2 uses **arrows**, **O/P**, **[/]** (NES turbo), **Backspace/Enter** (Select/Start). In player selection, use each side's configured Left/Right to move it to a player slot, then Enter to play. Either side can be Player 1 or Player 2, and keyboards can play alongside gamepads. Mappings and player preferences persist independently. During gameplay Escape opens the pause menu; ordinary menu letter shortcuts remain available as gameplay keys. Native analog directions can also be mapped to keys.
+  - New gamepads immediately enter a separate **Navigation** setup for OK, Back, the four D-pad directions and the in-game menu hotkey, each captured by a continuous two-second hold with a filling progress bar. Profiles persist independently of emulator bindings; known controllers reuse their saved navigation on reconnect. During gameplay, setup pauses the game, then opens player-side assignment and returns to the pause dialog; gameplay resumes only when requested.
+  - **Configure Controller** detects the entering gamepad and shows two sections on the same page: **Buttons** above and **Analog** below. Up/Down selects a section; OK starts its independent wizard inline. Both diagrams remain visible. Button diagrams omit analog sticks; NES/SNES/Sega/GB/GBC/GBA and N64 show one stick in the analog section, PS1 shows two. Each section saves automatically after the final two-second hold is released; there are no dedicated L3/R3 prompts or normal approval step. Saving or cancelling one preserves the other's bindings. Select and Start remain last in the buttons wizard. Keyboard Escape / remote Back cancels the active wizard; Left/Right moves back/skips.
   - **In-game menu**: **Resume / Save / Load / Reset / Cheats / Close**. Back always resumes the game directly. Reset restarts the game and resumes while preserving saves and reapplying cheats. Cheats are available here for the active game.
-  - **Save history**: Save appends a new entry every time; Load lists all entries newest first and first saves current progress as a recovery checkpoint. Retains the latest 20 entries per game by default, removing oldest entries only after the new state is written. Each emulator has its own limit (1–1000) in **Settings**; lowering the limit rotates its existing game histories immediately.
+  - **Save history**: Save appends a new entry every time; Load starts on the newest **Recent** save, so OK immediately loads it. Up/Down browses saves; Right switches to the named **Archive**, and Left restores the previous Recent selection. Thumbnails, timestamps and producing core versions identify saves. Loading first saves current progress as a recovery checkpoint. Retains the latest 20 Recent entries per game by default, pruning only after the new state is flushed and verified. Each emulator has its own limit (1–1000) in **Settings**; lowering it rotates existing Recent histories immediately.
+  - **Named archive**: after saving, Menu/Start while Save is selected opens **Save Actions → Add to Archive**. Menu/Start (or an available X/Y button) on any Load entry opens **Add to Archive / Rename / Delete**, depending on its pane. Names have useful defaults, quick tags and an on-screen keyboard; hardware typing is supported. Canceling naming leaves the rotating save intact. Archived states are excluded from the Recent limit, sort by name and remain unchanged when loaded; subsequent saves return to Recent. Delete requires explicit confirmation. Empty Archive panes do not take focus, and pane selections survive switching and renaming.
+  - Archive promotion and renaming update only a small atomic per-game index; the immutable state, embedded thumbnail and ROM/core metadata stay in their original bundle. New saves have UUID identities and core-version metadata, while existing v1 states remain readable and can be archived without rewriting. Archived states from a different reported core version show a warning before loading. Battery RAM/memory cards remain separate. Archives are local; no cloud sync is configured.
   - **Navigation → Menu Hotkey**: hold one button or any combination together for two seconds, then release; the same capture handles both automatically. Supports L3/R3 and PS4/PS5 touchpad clicks (press until the pad clicks). Saved per controller and used across emulators. Navigation OK/Back buttons can also be assigned to game controls; their menu actions are disabled while recording. Only the single-button in-game menu hotkey is reserved and cannot be assigned. Combination hotkey buttons remain individually available for game controls; the held combination is rejected. Controller menu actions cannot cancel or skip capture. Keyboard Escape / remote Back cancels setup. PS4 touchpad-click availability depends on the receiver mode. Verified on macOS with an 8BitDo USB Wireless Adapter 2: hold **Share + L1 for 3 seconds** to select Switch mode; the PS4 touchpad click is then forwarded as the Switch **Capture** button (`misc1`). Record that button in Navigation → Menu Hotkey by holding the touchpad click for two seconds and releasing. Changing receiver mode changes its reported controller identity, so navigation/game mappings may need to be configured again. See [8BitDo’s mode-switch instructions](https://support.8bitdo.com/Manual/USB-Adapter-2/ps4-switch.html). Direct USB/Bluetooth is another option.
-  - **L3/R3 for Select/Start**: stick motion cannot steal those button captures. Unknown joysticks retain distinct raw button identities, and partially mapped SDL gamepads retain their unmapped buttons, including stick clicks.
-  - Shared guided Mapping Wizard with original NES controller diagram, two-second holds with a filling progress bar, automatic advance and release protection, drift/other-device filtering, conflict clearing, cancel restoration, and frontend Turbo A/B.
+  - **L3/R3 for Select/Start**: stick motion cannot steal those button captures. Unknown joysticks retain distinct raw button identities, and partially mapped gamepads retain their unmapped buttons, including stick clicks.
+  - Original console-specific controller diagrams tilt to show the top edge for shoulder prompts. The wizard uses two-second holds with a filling progress bar, automatic advance and release protection, drift/other-device filtering, conflict clearing, cancel restoration, and frontend Turbo A/B.
   - PlayStation-style Controller Assignment before every game (independent tracking of identical gamepads such as two DualShock 4 controllers, self-assignment, explicit swap, disconnect/reconnect).
   - **In-game Cheats**: use a custom uppercase `APZLGITYEOXUKSVN` keyboard for NES Game Genie codes. Add consecutive codes to create one composite group, then Start/Back to finish. Select toggles a group, Right appends a code, Left deletes the group, and Menu starts a new group. Saved groups reapply automatically on restart/load.
   - Separated atomic storage for battery saves, visual save states, cheats, profiles, per-core ROM folders/mounts, and tvOS cache-eviction detection.
 
 ## Build & Test (Desktop Development Harness)
+
+Place Kit2D 0.7.1 and KitFS 0.2 next to RetroBlast, or set
+`RETROBLAST_KIT2D_SOURCE_DIR` and `RETROBLAST_KITFS_SOURCE_DIR` to their checkouts.
+The frontend integration tests expect the installed emulator cores in the build directory.
 
 ```sh
 git submodule update --init --recursive
@@ -58,22 +71,53 @@ Launch with a user-provided console ROM (local path or KitFS URI) or pre-configu
 
 | Console | Core | Main formats |
 |---|---|---|
-| SNES | bsnes 2014 Performance | SFC, SMC, FIG, SWC, ZIP |
-| Sega Mega Drive / Genesis | BlastEm | MD, GEN, BIN, SMD, ZIP |
+| SNES | Supafaust | SFC, SMC, FIG, SWC, ZIP |
+| Sega Mega Drive / Genesis | ares Mega Drive | MD, GEN, BIN, interleaved SMD, ZIP |
 | Game Boy / Game Boy Color | mGBA | GB, GBC, ZIP |
 | Game Boy Advance | mGBA | GBA, ZIP |
-| PlayStation | SwanStation | CUE + companion tracks, CHD, PBP, ISO, M3U, PS-EXE |
-| Nintendo 64 | ParaLLEl-N64 (Angrylion software) | Z64, N64, V64, ZIP |
+| PlayStation | Beetle PSX / PCSX-ReARMed | CUE + companion BIN tracks, CHD, BIN, ISO, M3U, PS-EXE |
+| Nintendo 64 | Mupen64Plus-Next (GLideN64; optional Angrylion) | Z64, N64, V64, ZIP |
 
-Each console has separate ROM sources, controller profiles, video settings,
-cheats and saves. The pause menu adds **P1/P2/... Analog for D-pad: On/Off**
-for assigned controllers with a saved, complete stick mapping. OK toggles it;
-Left disables it and Right enables it. Preferences persist per controller and
-console, keeping native analog movement on PS1/N64 independent. Unconfigured,
-partial and unassigned mappings do not add a menu entry. PS1 uses DualShock with left/right analog axes and L3/R3;
-N64 uses a proportional stick plus independent C-buttons (default: right stick).
+N64 defaults to GPU-accelerated GLideN64 through Kit2D's independent offscreen
+OpenGL Core (macOS) or OpenGL ES 3 (Linux/EGL, Android and tvOS) context. The
+completed frame is read back and uploaded through the normal Kit2D video path;
+this is not zero-copy rendering. For software rendering, choose Angrylion and
+CXD4 in the core's VIDEO options, then restart the game. Resolution changes
+also take effect on game restart. Next's extra renderer
+thread and GPLv3-only xBRZ filters are unavailable in this build. Apple builds
+use a CPU interpreter without JIT; Android ARM64 enables its CPU dynarec.
+
+Existing N64 ROM folders, indexed titles/favourites, controller mappings and
+frontend aspect/scaling/filtering preferences migrate from ParaLLEl. The
+cartridge/controller-pak portion of battery saves has the same layout. Old
+ParaLLEl save states remain on disk but cannot be loaded by Next. Core-specific
+video options are reset rather than guessing incompatible equivalents.
+
+Genesis supports standard cartridges, two six-button pads, save states and
+header-declared SRAM. No BIOS is required. Sega CD, 32X, EEPROM and special
+cartridge hardware are outside this adapter's scope. Existing BlastEm ROM
+folder settings and controller profiles carry over, not core-specific states.
+
+Game Boy, Game Boy Color and Game Boy Advance share one **Game Boy** menu and
+ROM list. The browser accepts GB/GBC/GBA and ZIP files, including mixed-model ZIP
+collections. Existing separate source directories remain indexed; selecting a
+new shared source applies its model filters to the same folder. Shared controller
+setup uses the GBA button layout (including L/R) and applies section edits to all
+three models. New video and save-history settings apply to the whole family.
+Games keep their original console identity, existing saves, cheats and per-game
+controller overrides. Other consoles keep separate settings and libraries. The pause menu adds **P1/P2/... Analog: On/Off** for assigned
+controllers with a saved, complete stick mapping. OK toggles it; Left disables
+it and Right enables it. Off blocks both native sticks, stick-to-D-pad movement,
+and game buttons mapped to stick axes, including N64 C-buttons. Physical D-pad,
+face buttons and triggers keep working. Preferences persist per controller and
+console without changing another player's setting. Unconfigured, partial and
+unassigned mappings do not add a menu entry. PS1 uses DualShock with left/right
+analog axes; N64 uses a proportional stick plus C-buttons (default: right stick).
 Controller assignment adapts to one, two or four ports. Select and Start remain
-last in the mapping wizard. Native analog inputs use dead-zone calibration.
+last in the buttons wizard. Analog setup records only four directions per stick,
+with no L3/R3 prompts; existing stick-click bindings remain available. Each
+wizard saves automatically after the final two-second hold is released, then
+returns to the controller page. Native analog inputs use dead-zone calibration.
 
 macOS/Linux native builds download pinned source revisions on their first build
 and stage libraries in `build/cores`. Disable this with
@@ -87,3 +131,31 @@ hardware; the frontend does not yet provide libretro OpenGL/Vulkan contexts.
 PS1 disc ZIPs are excluded to avoid dropping CUE companion tracks. Keep their
 files together, or use CHD. Disc saves are identified by their source URI, so
 moving a disc changes its save lookup; cartridge identities use ROM contents.
+
+### PS1 streaming and core selection
+
+PS1 discs stream directly from their source through KitFS's public
+`kitfs::Resource::openRead()` / `kitfs::InputStream` API
+(`kitfs/include/kitfs/Stream.hpp`). The frontend supplies Libretro VFS v1–v4,
+including directory callbacks and 128 KiB read-ahead. BIOS files, memory cards,
+and states remain in local storage. Remote discs are never silently copied to
+app storage when a core does not negotiate VFS.
+
+PlayStation → Settings → PS1 Core selects Auto, Beetle PSX or PCSX-ReARMed.
+Auto uses Beetle with a local 512 KiB `scph5500.bin`, `scph5501.bin` or
+`scph5502.bin`; without a BIOS it selects PCSX-ReARMed's HLE implementation.
+Android devices below 4 GiB RAM or six logical CPU cores also use PCSX in Auto.
+A failed Beetle launch retries PCSX using the same source URI. HLE compatibility
+varies by game; providing the appropriate BIOS is recommended.
+
+Beetle uses its software renderer with configurable internal resolution.
+GPU rendering is not enabled. Both PS1 builds exclude GNU Lightning/Lightrec;
+Beetle also excludes the GPLv3-only PBP translation unit, so PBP is not offered.
+Open an M3U playlist to expose its discs in the pause menu; Left/Right or OK on
+the Disc entry changes discs while paused. Save states remain tied to their
+producing core; existing SwanStation states are retained but not offered by the
+replacement cores. PS1 ROM source settings migrate from SwanStation automatically.
+
+See [GPLv2 migration audit](docs/GPLV2-MIGRATION.md) for the selected licenses
+and excluded components. A top-level core license does not describe every optional
+component, and GPLv2 alone is not a guarantee of App Store compatibility.

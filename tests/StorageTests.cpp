@@ -259,6 +259,7 @@ void testSaveSeparationVisualStatesAndTvosEvictionRecovery() {
     prof.individualDeviceKey = "dualshock4:SN-001";
     prof.turboSpeed = TurboSpeed::VeryFast;
     prof.analogDpadEnabled = true;
+    prof.analogEnabled = false;
     prof.menuShortcut = {PhysicalButton::LeftStick, PhysicalButton::RightStick};
     prof.bindings[ActionId::Select] = PhysicalControl::fromRawButton(8);
     prof.bindings[ActionId::Start] = PhysicalControl::fromRawButton(9);
@@ -271,13 +272,14 @@ void testSaveSeparationVisualStatesAndTvosEvictionRecovery() {
         reloadedProfs[0].bindingFor(ActionId::Select) == prof.bindingFor(ActionId::Select) &&
         reloadedProfs[0].bindingFor(ActionId::Start) == prof.bindingFor(ActionId::Start),
         "Menu combination and distinct raw stick-click mappings survive restart");
+    RB_REQUIRE(!reloadedProfs[0].analogEnabled, "Disabled analog gameplay survives restart");
     RB_REQUIRE(reloadedProfs[0].analogDpadEnabled &&
         reloadedProfs[0].bindingFor(ActionId::AnalogLeft) == prof.bindingFor(ActionId::AnalogLeft),
         "Analog opt-in and chosen stick survive restart");
     RB_REQUIRE(writeTextAtomic(layout.profilesDir() / "controller_profiles.rbcfg",
         "RBPROFILES_V1\nnes|generic_gamepad|||0.2|1|0.5|1|dpad_up=button:dpad_up\n"), "Write legacy profile");
     const auto legacy = profStore.loadProfiles();
-    RB_REQUIRE(legacy.size() == 1 && !legacy[0].analogDpadEnabled && legacy[0].menuShortcut.empty(), "Legacy profiles default to opt-out");
+    RB_REQUIRE(legacy.size() == 1 && legacy[0].analogEnabled && !legacy[0].analogDpadEnabled && legacy[0].menuShortcut.empty(), "Legacy profiles default to opt-out");
 
     std::filesystem::remove_all(root);
 }
@@ -323,11 +325,20 @@ void testCoreStorageConfigAndPerCoreKitfsScanning() {
         }),
         "Upsert custom remote mount"
     );
+    cfg.setCoreRomsFolder("swanstation", "smb://nas.test/share/PS1");
+    cfg.setCoreRomsFolder("bsnes2014_performance", "smb://nas.test/share/SNES");
+    cfg.setCoreRomsFolder("blastem", "smb://nas.test/share/Genesis");
+    cfg.setCoreRomsFolder("parallel_n64", "smb://nas.test/share/N64");
     cfg.setDefaultFilenameEncoding("cp1251");
     RB_REQUIRE(cfg.save(), "Save CoreStorageConfig");
 
     CoreStorageConfig reloadedCfg(layout);
     RB_REQUIRE(reloadedCfg.load(), "Reload CoreStorageConfig");
+    RB_REQUIRE(reloadedCfg.coreRomsFolder("mednafen_psx") == cfg.coreRomsFolder("swanstation") &&
+        reloadedCfg.coreRomsFolder("pcsx_rearmed") == cfg.coreRomsFolder("swanstation"), "PS1 source migrates to both replacement cores");
+    RB_REQUIRE(reloadedCfg.coreRomsFolder("supafaust") == cfg.coreRomsFolder("bsnes2014_performance"), "SNES source migrates");
+    RB_REQUIRE(reloadedCfg.coreRomsFolder("ares_md") == cfg.coreRomsFolder("blastem"), "Genesis source migrates");
+    RB_REQUIRE(reloadedCfg.coreRomsFolder("mupen64plus_next") == cfg.coreRomsFolder("parallel_n64"), "N64 source migrates");
     RB_REQUIRE(reloadedCfg.hasCustomCoreRomsFolder("fceumm"), "fceumm folder persisted");
     RB_REQUIRE(reloadedCfg.coreRomsFolder("nestopia").value() == "ftp://nas.test/nes_alt", "nestopia folder persisted");
     RB_REQUIRE(
@@ -406,12 +417,26 @@ void testCoreStorageConfigAndPerCoreKitfsScanning() {
     }
     RB_REQUIRE(preservedAlpha, "Favourite and custom title preserved across folder switch by content hash");
 
+    LibraryGameEntry oldN64;
+    oldN64.identity.console = ConsoleId::N64;
+    oldN64.identity.gameId = "legacy-n64";
+    oldN64.identity.resourceUri = "smb://nas.test/share/N64/Homebrew.z64";
+    oldN64.coreId = "parallel_n64";
+    oldN64.favourite = true;
+    oldN64.customTitle = "My N64 Homebrew";
+    index.upsertGame(oldN64);
+
     // Persist V2 index and reload; disconnect remote backend and verify remote game is NOT falsely evicted.
     RB_REQUIRE(index.saveIndex(), "Save V2 LibraryIndex");
     fs.disconnectAll();
 
     LibraryIndex reloadedIdx(layout);
     RB_REQUIRE(reloadedIdx.loadIndex(), "Reload V2 LibraryIndex");
+    const auto migratedN64 = reloadedIdx.gamesForCore(ConsoleId::N64, "mupen64plus_next", false);
+    RB_REQUIRE(migratedN64.size() == 1 && migratedN64.front().favourite &&
+        migratedN64.front().title() == oldN64.customTitle &&
+        migratedN64.front().identity.resourceUri == oldN64.identity.resourceUri,
+        "N64 index migration preserves favourites, titles and original ROM locations");
     RB_REQUIRE(reloadedIdx.verifyFilesAndFlagEvicted(&fs) == 0, "Connected local + offline remote games stay available");
 
     // Clear custom folder reverts to default layout romsDir.
@@ -472,15 +497,22 @@ void testRollingSaveHistoryAndEmulatorSettings() {
     RB_REQUIRE(settings.saveLimit(ConsoleId::Nes) == 20 && settings.saveLimit(ConsoleId::Snes) == 20, "Default limit is twenty");
     settings.setSaveLimit(ConsoleId::Nes, 3);
     settings.setSaveLimit(ConsoleId::Snes, 40);
+    RB_REQUIRE(settings.ps1Core() == "auto", "PS1 selection defaults to automatic");
+    settings.setPs1Core("pcsx_rearmed");
+    settings.setPs1Core("swanstation");
+    RB_REQUIRE(settings.ps1Core() == "pcsx_rearmed", "Reject unregistered PS1 preferences");
     RB_REQUIRE(settings.save(), "Persist per-emulator settings");
     EmulatorSettings restarted(layout);
     RB_REQUIRE(restarted.load() && restarted.saveLimit(ConsoleId::Nes) == 3 && restarted.saveLimit(ConsoleId::Snes) == 40,
         "Per-emulator limits survive restart");
+    RB_REQUIRE(restarted.ps1Core() == "pcsx_rearmed", "PS1 core preference survives restart");
     ProfileStore profiles(layout);
-    const NavigationProfile nav {"pad", "unique_pad", PhysicalButton::LeftStick, PhysicalButton::RightStick};
+    NavigationProfile nav {"pad", "unique_pad", PhysicalButton::LeftStick, PhysicalButton::RightStick};
+    nav.dpad = {PhysicalControl::fromAxis(PhysicalAxis::RightY,false), PhysicalControl::fromAxis(PhysicalAxis::RightY,true),
+        PhysicalControl::fromRawButton(15), PhysicalControl::fromRawButton(16)};
     RB_REQUIRE(profiles.saveNavigationProfiles({nav}), "Persist independent navigation settings");
     const auto navigation = profiles.loadNavigationProfiles();
-    RB_REQUIRE(navigation.size() == 1 && navigation[0].ok == nav.ok && navigation[0].back == nav.back,
+    RB_REQUIRE(navigation.size() == 1 && navigation[0].ok == nav.ok && navigation[0].back == nav.back && navigation[0].dpad == nav.dpad,
         "Navigation buttons survive restart");
     RB_REQUIRE(profiles.loadProfiles().empty(), "Navigation does not create gameplay profiles");
     std::filesystem::remove_all(root);
@@ -578,7 +610,85 @@ void testZipAndDirectSourceRomLoading() {
     std::filesystem::remove_all(root);
 }
 
+void testNamedArchiveAndSafeRotation() {
+    const auto root = std::filesystem::temp_directory_path() / "retroblast_named_archive";
+    std::filesystem::remove_all(root);
+    const auto layout = StorageLayout::fromSingleRoot(root);
+    RB_REQUIRE(layout.ensureDirectories(), "Prepare archive storage");
+    SaveManager saves(layout);
+    SaveStateRecord record;
+    record.metadata.gameId = "archive_game";
+    record.metadata.coreId = "test_core";
+    record.metadata.romSha256 = "test_rom";
+    record.metadata.coreVersion = "1.2.3";
+    record.metadata.screenshotWidth = record.metadata.screenshotHeight = 1;
+    record.metadata.screenshotRgba = {10, 20, 30, 255};
+    record.coreState = {1, 2, 3, 4};
+    auto append = [&](int time) {
+        record.metadata.timestampUnix = time;
+        const auto id = saves.appendSaveState(ConsoleId::Nes, record, 3);
+        RB_REQUIRE(id.has_value(), "Append verified rotating save");
+        return *id;
+    };
+    append(10); const auto anchor = append(20); append(30);
+    const auto path = saves.saveStatePath(ConsoleId::Nes, record.metadata.gameId, anchor);
+    std::vector<std::uint8_t> original;
+    RB_REQUIRE(readFileBytes(path, original), "Read state bundle before promotion");
+    RB_REQUIRE(saves.archiveSaveState(ConsoleId::Nes, record.metadata.gameId, anchor, "Before boss / Room: 4? \"Anchor\""), "Archive with a name containing filename punctuation");
+    std::vector<std::uint8_t> after;
+    RB_REQUIRE(readFileBytes(path, after) && after == original, "Promotion changes metadata without copying or rewriting the state/thumbnail bundle");
+    auto archive = saves.listArchivedSaveStates(ConsoleId::Nes, record.metadata.gameId);
+    RB_REQUIRE(archive.size() == 1 && archive[0].archiveName == "Before boss / Room: 4? \"Anchor\"" &&
+        archive[0].saveId.size() == 36 && archive[0].coreVersion == "1.2.3", "Archive names, stable UUIDs and producing core versions persist");
+    const auto uuid = archive[0].saveId;
+    RB_REQUIRE(saves.listSaveStateSlots(ConsoleId::Nes, record.metadata.gameId).size() == 2, "Archived entries do not count toward the rotating pool");
+    for (int time = 40; time < 190; time += 10) append(time);
+    RB_REQUIRE(saves.listSaveStateSlots(ConsoleId::Nes, record.metadata.gameId).size() == 3 && std::filesystem::exists(path), "Rotation preserves N recent entries in addition to archives");
+    RB_REQUIRE(saves.renameArchivedSaveState(ConsoleId::Nes, record.metadata.gameId, anchor, "Zulu / 秘密"), "Rename accepts UTF-8 without using the name as a path");
+    RB_REQUIRE(readFileBytes(path, after) && after == original, "Rename leaves the entire state bundle unchanged");
+    const auto newest = saves.listSaveStateSlots(ConsoleId::Nes, record.metadata.gameId).front();
+    RB_REQUIRE(saves.archiveSaveState(ConsoleId::Nes, record.metadata.gameId, newest.slotIndex, "alpha"), "Archive another milestone");
+    archive = saves.listArchivedSaveStates(ConsoleId::Nes, record.metadata.gameId);
+    RB_REQUIRE(archive.size() == 2 && archive[0].archiveName == "alpha" && archive[1].saveId == uuid && archive[0].saveId != uuid,
+        "Archives browse by name and retain independent identities");
+    RB_REQUIRE(saves.pruneConsoleSaveStates(ConsoleId::Nes, 1) && saves.listSaveStateSlots(ConsoleId::Nes, record.metadata.gameId).size() == 1 &&
+        saves.listArchivedSaveStates(ConsoleId::Nes, record.metadata.gameId).size() == 2, "Changing save limits never prunes archive entries");
+    const auto kept = saves.listSaveStateSlots(ConsoleId::Nes, record.metadata.gameId).front().slotIndex;
+    auto invalid = record; invalid.metadata.coreId.clear();
+    RB_REQUIRE(!saves.appendSaveState(ConsoleId::Nes, invalid, 1) && std::filesystem::exists(saves.saveStatePath(ConsoleId::Nes, record.metadata.gameId, kept)),
+        "Failed new saves cannot remove the prior good save");
+    const auto manifest = layout.saveStatesDir(ConsoleId::Nes, record.metadata.gameId) / "archive.rbcfg";
+    std::string index;
+    RB_REQUIRE(readFileText(manifest, index), "Read archive index");
+    RB_REQUIRE(writeTextAtomic(manifest, "RBARCHIVE_V1\n1 \"truncated"), "Simulate an incomplete archive index");
+    RB_REQUIRE(!saves.pruneSaveStates(ConsoleId::Nes, record.metadata.gameId, 1) && !saves.appendSaveState(ConsoleId::Nes, record, 1) && std::filesystem::exists(path),
+        "A damaged archive index stops rotation rather than exposing archived states to pruning");
+    RB_REQUIRE(writeTextAtomic(manifest, index), "Restore archive index");
+    RB_REQUIRE(!saves.renameArchivedSaveState(ConsoleId::Nes, record.metadata.gameId, anchor, "\n") &&
+        !saves.renameArchivedSaveState(ConsoleId::Nes, record.metadata.gameId, anchor, std::string(193, 'x')), "Invalid display names leave the archive intact");
+    RB_REQUIRE(saves.deleteSaveState(ConsoleId::Nes, record.metadata.gameId, kept) && saves.hasAnySaveState(ConsoleId::Nes, record.metadata.gameId), "An archive-only game still has resumable states");
+    RB_REQUIRE(saves.deleteSaveState(ConsoleId::Nes, record.metadata.gameId, anchor) && !std::filesystem::exists(path) &&
+        saves.listArchivedSaveStates(ConsoleId::Nes, record.metadata.gameId).size() == 1, "Deleting an archived save removes its bundle and index entry together");
+
+    // Original RBST v1 fixture: no UUID or core-version fields.
+    std::vector<std::uint8_t> legacy {'R','B','S','T'};
+    auto u32 = [&](unsigned value) { for (unsigned i = 0; i < 4; ++i) legacy.push_back(static_cast<std::uint8_t>(value >> (i * 8))); };
+    auto text = [&](std::string value) { u32(static_cast<unsigned>(value.size())); legacy.insert(legacy.end(), value.begin(), value.end()); };
+    u32(1); u32(0); text("old_core"); text("legacy_archive"); text("old_rom");
+    u32(100); u32(0); u32(1); u32(1); u32(4);
+    legacy.insert(legacy.end(), {10,20,30,255}); u32(3); legacy.insert(legacy.end(), {7,8,9});
+    const auto oldPath = saves.saveStatePath(ConsoleId::Nes, "legacy_archive", 0);
+    RB_REQUIRE(writeFileAtomic(oldPath, legacy.data(), legacy.size()), "Write original-format fixture");
+    const auto old = saves.readSaveState(ConsoleId::Nes, "legacy_archive", 0, "old_core", "old_rom");
+    RB_REQUIRE(old && old->coreState == std::vector<std::uint8_t>({7,8,9}) && old->metadata.coreVersion.empty(), "Existing saves load without a format migration");
+    RB_REQUIRE(saves.archiveSaveState(ConsoleId::Nes, "legacy_archive", 0, "Original save"), "Archive a legacy save without rewriting it");
+    RB_REQUIRE(readFileBytes(oldPath, after) && after == legacy && saves.listArchivedSaveStates(ConsoleId::Nes, "legacy_archive")[0].saveId.size() == 36,
+        "Legacy archives receive a stable index identity while their binary stays untouched");
+    std::filesystem::remove_all(root);
+}
+
 void runAll() {
+    testNamedArchiveAndSafeRotation();
     testZipAndDirectSourceRomLoading();
     testRollingSaveHistoryAndEmulatorSettings();
     testSha256AndRomIdentity();

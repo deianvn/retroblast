@@ -71,12 +71,13 @@ ProfileStore::ProfileStore(StorageLayout layout) : layout_(std::move(layout)) {
 
 bool ProfileStore::saveNavigationProfiles(const std::vector<input::NavigationProfile>& profiles, std::string* errorOut) const {
     std::ostringstream out;
-    out << "RBNAV_V2\n";
+    out << "RBNAV_V3\n";
     for (const auto& profile : profiles) {
         out << std::quoted(profile.controllerTypeKey) << ' ' << std::quoted(profile.individualDeviceKey) << ' '
             << std::quoted(input::PhysicalControl::fromButton(profile.ok).toKey()) << ' '
             << std::quoted(input::PhysicalControl::fromButton(profile.back).toKey()) << ' ' << profile.menuShortcut.size();
         for (const auto button : profile.menuShortcut) out << ' ' << std::quoted(input::PhysicalControl::fromButton(button).toKey());
+        for (const auto button : profile.dpad) out << ' ' << std::quoted(button.toKey());
         out << '\n';
     }
     return writeTextAtomic(layout_.profilesDir() / "navigation_profiles.rbcfg", out.str(), errorOut);
@@ -89,11 +90,12 @@ std::vector<input::NavigationProfile> ProfileStore::loadNavigationProfiles(std::
     if (!readFileText(path, text, 1024 * 1024, errorOut)) return {};
     std::istringstream in(text);
     std::string line;
-    if (!std::getline(in, line) || (line != "RBNAV_V1" && line != "RBNAV_V2")) {
+    if (!std::getline(in, line) || (line != "RBNAV_V1" && line != "RBNAV_V2" && line != "RBNAV_V3")) {
         if (errorOut) *errorOut = "Unsupported navigation profile version.";
         return {};
     }
-    const bool v2 = line == "RBNAV_V2";
+    const bool v3 = line == "RBNAV_V3";
+    const bool v2 = v3 || line == "RBNAV_V2";
     std::vector<input::NavigationProfile> result;
     while (std::getline(in, line)) {
         std::istringstream row(line);
@@ -116,6 +118,17 @@ std::vector<input::NavigationProfile> ProfileStore::loadNavigationProfiles(std::
                 if (!button || button->kind != input::PhysicalControlKind::Button ||
                     std::find(profile.menuShortcut.begin(), profile.menuShortcut.end(), button->button) != profile.menuShortcut.end()) { valid = false; break; }
                 profile.menuShortcut.push_back(button->button);
+            }
+            if (!valid) continue;
+        }
+        if (v3) {
+            bool valid = true;
+            for (auto& direction : profile.dpad) {
+                std::string key;
+                if (!(row >> std::quoted(key))) { valid = false; break; }
+                const auto button = input::PhysicalControl::fromKey(key);
+                if (!button) { valid = false; break; }
+                direction = *button;
             }
             if (!valid) continue;
         }
@@ -153,7 +166,8 @@ bool ProfileStore::saveProfiles(
             out << input::PhysicalControl::fromButton(p.menuShortcut[i]).toKey();
         }
         out << '|' << input::PhysicalControl::fromButton(p.pauseButton).toKey()
-            << '|' << (p.allowStartSelectPauseChord ? 1 : 0) << '\n';
+            << '|' << (p.allowStartSelectPauseChord ? 1 : 0)
+            << '|' << (p.analogEnabled ? 1 : 0) << '\n';
     }
     return writeTextAtomic(layout_.profilesDir() / "controller_profiles.rbcfg", out.str(), errorOut);
 }
@@ -213,6 +227,7 @@ std::vector<input::MappingProfile> ProfileStore::loadProfiles(std::string* error
                 button && button->kind == input::PhysicalControlKind::Button) profile.pauseButton = button->button;
         }
         if (cols.size() > 12) profile.allowStartSelectPauseChord = cols[12] == "1";
+        if (cols.size() > 13) profile.analogEnabled = cols[13] != "0";
         try {
             profile.calibration.stickDeadZone = std::stof(cols[4]);
             profile.calibration.stickSensitivity = std::stof(cols[5]);

@@ -4,6 +4,13 @@
 
 namespace retroblast::frontend {
 namespace {
+bool hasNativeAnalog(const adapters::ConsoleAdapter* adapter) {
+    return adapter && std::any_of(adapter->actions().begin(), adapter->actions().end(),
+        [](const auto& action) { return action.isAnalog; });
+}
+bool analogGameplayEnabled(const input::MappingProfile& profile, const adapters::ConsoleAdapter* adapter) {
+    return profile.analogEnabled && (hasNativeAnalog(adapter) || profile.analogDpadEnabled);
+}
 void drawPauseCard(kit2d::Graphics& g, const kit2d::Rect& rect, bool focused) {
     g.setColor(focused ? 22 : 27, focused ? 90 : 45, focused ? 96 : 66, 255);
     g.fillRect(rect);
@@ -34,23 +41,27 @@ std::vector<TvFrontendApp::PauseMenuEntry> TvFrontendApp::buildPauseMenuEntries(
             if (!device || !deviceRegistry_.isConnected(device->runtimeId) || device->kind != input::ControllerKind::Gamepad) continue;
             const auto* profile = profileMemory_.findConfigured(selectedConsole_, *device, activeGame_->identity.gameId);
             if (!profile || !profile->hasAnalogDpadBindings()) continue;
-            entries.push_back({PauseAction::AnalogDpad,
-                "P" + std::to_string(port.portIndex + 1) + " ANALOG FOR D-PAD: " + (profile->analogDpadEnabled ? "ON" : "OFF"),
+            entries.push_back({PauseAction::Analog,
+                "P" + std::to_string(port.portIndex + 1) + " ANALOG: " + (analogGameplayEnabled(*profile, adapter) ? "ON" : "OFF"),
                 device->runtimeId});
         }
     }
+    if (emulationHost_.discCount() > 1)
+        entries.push_back({PauseAction::Disc, "DISC: " + std::to_string(emulationHost_.currentDisc() + 1) + "/" + std::to_string(emulationHost_.discCount())});
     entries.push_back({PauseAction::Close, "CLOSE"});
     return entries;
 }
 
-void TvFrontendApp::setAnalogDpad(input::DeviceRuntimeId deviceId, std::optional<bool> enabled) {
+void TvFrontendApp::setAnalogEnabled(input::DeviceRuntimeId deviceId, std::optional<bool> enabled) {
     if (!activeGame_) return;
     const auto device = deviceRegistry_.findIdentity(deviceId);
     if (!device) return;
     const auto* configured = profileMemory_.findConfigured(selectedConsole_, *device, activeGame_->identity.gameId);
     if (!configured || !configured->hasAnalogDpadBindings()) return;
     auto profile = *configured;
-    profile.analogDpadEnabled = enabled.value_or(!profile.analogDpadEnabled);
+    const auto* adapter = registry_.findAdapter(selectedConsole_);
+    profile.analogEnabled = enabled.value_or(!analogGameplayEnabled(profile, adapter));
+    if (!hasNativeAnalog(adapter)) profile.analogDpadEnabled = profile.analogEnabled;
     // An individual preference must not switch another identical controller.
     profile.individualDeviceKey = device->individualDeviceKey;
     auto updated = profileMemory_;
@@ -61,7 +72,7 @@ void TvFrontendApp::setAnalogDpad(input::DeviceRuntimeId deviceId, std::optional
         return;
     }
     profileMemory_ = std::move(updated);
-    statusBanner_ = "ANALOG D-PAD PREFERENCE SAVED";
+    statusBanner_ = "ANALOG PREFERENCE SAVED";
 }
 
 void TvFrontendApp::handlePauseMenuInput(const platform::PlatformUiEvent& ev) {
@@ -73,10 +84,23 @@ void TvFrontendApp::handlePauseMenuInput(const platform::PlatformUiEvent& ev) {
     if (ev.command == UiCommand::Down) { pauseMenuIndex_ = (pauseMenuIndex_ + 1) % count; return; }
     if (ev.command == UiCommand::Back) { resumeGameplay(); return; }
     const auto& entry = entries[static_cast<std::size_t>(pauseMenuIndex_)];
-    if (entry.action == PauseAction::AnalogDpad) {
-        if (ev.command == UiCommand::Select) setAnalogDpad(entry.deviceId, std::nullopt);
-        else if (ev.command == UiCommand::Left) setAnalogDpad(entry.deviceId, false);
-        else if (ev.command == UiCommand::Right) setAnalogDpad(entry.deviceId, true);
+    if (entry.action == PauseAction::Save && (ev.command == UiCommand::Menu || ev.command == UiCommand::Start) && lastSavedEntry_ && activeGame_ &&
+        lastSavedEntry_->gameId == activeGame_->identity.gameId) {
+        openSaveActions(*lastSavedEntry_, !lastSavedEntry_->archiveName.empty());
+        return;
+    }
+    if (entry.action == PauseAction::Disc) {
+        if (ev.command == UiCommand::Select || ev.command == UiCommand::Left || ev.command == UiCommand::Right) {
+            const auto count = emulationHost_.discCount();
+            const auto next = (emulationHost_.currentDisc() + (ev.command == UiCommand::Left ? count - 1 : 1)) % count;
+            statusBanner_ = emulationHost_.selectDisc(next) ? "INSERTED " + emulationHost_.discLabel(next) : "DISC CHANGE FAILED";
+        }
+        return;
+    }
+    if (entry.action == PauseAction::Analog) {
+        if (ev.command == UiCommand::Select) setAnalogEnabled(entry.deviceId, std::nullopt);
+        else if (ev.command == UiCommand::Left) setAnalogEnabled(entry.deviceId, false);
+        else if (ev.command == UiCommand::Right) setAnalogEnabled(entry.deviceId, true);
         return;
     }
     if (ev.command != UiCommand::Select) return;
@@ -90,7 +114,8 @@ void TvFrontendApp::handlePauseMenuInput(const platform::PlatformUiEvent& ev) {
         break;
     case PauseAction::Cheats: openCheatsFromCurrentContext(); break;
     case PauseAction::Close: exitGameToLibrary(); break;
-    case PauseAction::AnalogDpad: break;
+    case PauseAction::Disc:
+    case PauseAction::Analog: break;
     }
 }
 
@@ -111,6 +136,10 @@ void TvFrontendApp::renderPauseOverlay(kit2d::Graphics& g, int w, int h) {
         drawPauseCard(g, {panelX + 28, y, panelW - 56, 44}, i == focusedIndex);
         BitmapFont::drawTextCentered(g, BitmapFont::fitText(entries[static_cast<std::size_t>(i)].label, panelW - 72),
             w / 2, y + 8, 241, 245, 249);
+    }
+    if (entries[static_cast<std::size_t>(focusedIndex)].action == PauseAction::Save && lastSavedEntry_ && activeGame_ &&
+        lastSavedEntry_->gameId == activeGame_->identity.gameId) {
+        BitmapFont::drawTextCentered(g, "MENU / START: SAVE ACTIONS", w / 2, panelY + panelH + 12, 45, 212, 191);
     }
 }
 } // namespace retroblast::frontend

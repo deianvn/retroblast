@@ -19,6 +19,9 @@ struct MappingProfile {
     std::unordered_map<adapters::ActionId, PhysicalControl> bindings;
     // Analog direction bindings supplement the D-pad only after opting in.
     bool analogDpadEnabled { false };
+    // Master gameplay switch for stick movement; native analog stays enabled
+    // by default when loading profiles written before this setting existed.
+    bool analogEnabled { true };
     AnalogCalibration calibration {};
     TurboSpeed turboSpeed { TurboSpeed::Medium };
 

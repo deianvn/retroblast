@@ -262,6 +262,12 @@ bool CoreStorageConfig::load(std::string* errorOut) {
             (void)upsertMount(std::move(mount));
         }
     }
+    for (const auto& migration : {std::pair{"swanstation", "mednafen_psx"}, std::pair{"swanstation", "pcsx_rearmed"},
+                                  std::pair{"bsnes2014_performance", "supafaust"}, std::pair{"blastem", "ares_md"},
+                                  std::pair{"parallel_n64", "mupen64plus_next"}}) {
+        if (!hasCustomCoreRomsFolder(migration.second))
+            if (const auto old = coreRomsFolder(migration.first)) setCoreRomsFolder(migration.second, *old);
+    }
     return true;
 }
 

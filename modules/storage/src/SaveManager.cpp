@@ -5,12 +5,80 @@
 #include <cstring>
 #include <charconv>
 #include <limits>
+#include <iomanip>
+#include <sstream>
+#include <random>
+#include <unordered_set>
+#include <cctype>
 
 namespace retroblast::storage {
 namespace {
 
 constexpr char kStateMagic[4] = { 'R', 'B', 'S', 'T' };
-constexpr std::uint32_t kStateVersion = 1;
+constexpr std::uint32_t kStateVersion = 2;
+
+std::string newSaveId() {
+    std::random_device random;
+    unsigned char bytes[16];
+    for (auto& byte : bytes) byte = static_cast<unsigned char>(random());
+    bytes[6] = (bytes[6] & 15) | 64;
+    bytes[8] = (bytes[8] & 63) | 128;
+    std::ostringstream result;
+    result << std::hex << std::setfill('0');
+    for (unsigned i = 0; i < 16; ++i) {
+        if (i == 4 || i == 6 || i == 8 || i == 10) result << '-';
+        result << std::setw(2) << static_cast<unsigned>(bytes[i]);
+    }
+    return result.str();
+}
+
+struct ArchiveEntry { int slot; std::string id, name; };
+
+bool validArchiveName(const std::string& name, std::string* error) {
+    if (name.empty() || name.size() > 192 || std::all_of(name.begin(), name.end(), [](unsigned char ch) { return std::isspace(ch); }) ||
+        std::any_of(name.begin(), name.end(), [](unsigned char ch) { return ch < 32 || ch == 127; })) {
+        if (error) *error = "Enter a name of 1-192 bytes without control characters.";
+        return false;
+    }
+    return true;
+}
+
+bool readArchiveIndex(const std::filesystem::path& directory, std::vector<ArchiveEntry>& entries, std::string* error) {
+    const auto path = directory / "archive.rbcfg";
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec)) {
+        if (ec && error) *error = ec.message();
+        return !ec;
+    }
+    std::string text;
+    if (!readFileText(path, text, 4 * 1024 * 1024, error)) return false;
+    std::istringstream input(text);
+    std::string header;
+    std::getline(input, header);
+    std::unordered_set<int> slots;
+    if (header == "RBARCHIVE_V1") {
+        bool valid = true;
+        while (input >> std::ws && input.peek() != std::char_traits<char>::eof()) {
+            ArchiveEntry entry;
+            if (!(input >> entry.slot >> std::quoted(entry.id) >> std::quoted(entry.name)) || entry.slot < 0 ||
+                entry.id.empty() || !validArchiveName(entry.name, nullptr) || !slots.insert(entry.slot).second) { valid = false; break; }
+            entries.push_back(std::move(entry));
+        }
+        if (valid && input.eof()) return true;
+    }
+    if (error) *error = "Save archive index is damaged; rotation is stopped to protect archived saves.";
+    entries.clear();
+    return false;
+}
+
+bool writeArchiveIndex(const std::filesystem::path& directory, const std::vector<ArchiveEntry>& entries, std::string* error) {
+    std::ostringstream output;
+    output << "RBARCHIVE_V1\n";
+    for (const auto& entry : entries) output << entry.slot << ' ' << std::quoted(entry.id) << ' ' << std::quoted(entry.name) << '\n';
+    const auto text = output.str();
+    if (text.size() > 4 * 1024 * 1024) { if (error) *error = "Archive catalogue is full."; return false; }
+    return writeTextAtomic(directory / "archive.rbcfg", text, error);
+}
 
 void appendU32(std::vector<std::uint8_t>& buf, std::uint32_t v) {
     buf.push_back(static_cast<std::uint8_t>(v & 0xFFu));
@@ -80,7 +148,7 @@ bool parseStateFile(
     }
     std::size_t pos = 4;
     std::uint32_t version = 0;
-    if (!readU32(bytes, pos, version) || version != kStateVersion) {
+    if (!readU32(bytes, pos, version) || (version != 1 && version != kStateVersion)) {
         if (errorOut) {
             *errorOut = "Unsupported save state format version.";
         }
@@ -106,6 +174,11 @@ bool parseStateFile(
     }
 
     outRecord.metadata.slotIndex = static_cast<int>(slotU32);
+    if (version >= 2 && (!readString(bytes, pos, outRecord.metadata.saveId) || !readString(bytes, pos, outRecord.metadata.coreVersion))) {
+        if (errorOut) *errorOut = "Corrupted save state identity.";
+        return false;
+    }
+    if (pos + shotBytes > bytes.size()) return false;
     outRecord.metadata.screenshotRgba.assign(
         bytes.begin() + static_cast<std::ptrdiff_t>(pos),
         bytes.begin() + static_cast<std::ptrdiff_t>(pos + shotBytes)
@@ -228,6 +301,8 @@ bool SaveManager::writeSaveState(
     appendU32(encoded, record.metadata.screenshotWidth);
     appendU32(encoded, record.metadata.screenshotHeight);
     appendU32(encoded, static_cast<std::uint32_t>(record.metadata.screenshotRgba.size()));
+    appendString(encoded, record.metadata.saveId.empty() ? newSaveId() : record.metadata.saveId);
+    appendString(encoded, record.metadata.coreVersion);
     encoded.insert(encoded.end(), record.metadata.screenshotRgba.begin(), record.metadata.screenshotRgba.end());
     appendU32(encoded, static_cast<std::uint32_t>(record.coreState.size()));
     encoded.insert(encoded.end(), record.coreState.begin(), record.coreState.end());
@@ -248,6 +323,9 @@ std::optional<int> SaveManager::appendSaveState(adapters::ConsoleId console,
     std::error_code ec;
     std::filesystem::create_directories(directory, ec);
     if (ec) { if (errorOut) *errorOut = ec.message(); return std::nullopt; }
+    std::vector<ArchiveEntry> archive;
+    if (!readArchiveIndex(directory, archive, errorOut)) return std::nullopt;
+    for (const auto& entry : archive) highest = std::max(highest, entry.slot);
     for (std::filesystem::directory_iterator it(directory, ec), end; !ec && it != end; it.increment(ec)) {
         const auto name = it->path().filename().string();
         if (!name.starts_with("slot_") || !name.ends_with(".rbstate")) continue;
@@ -261,9 +339,16 @@ std::optional<int> SaveManager::appendSaveState(adapters::ConsoleId console,
         return std::nullopt;
     }
     record.metadata.slotIndex = highest + 1;
+    record.metadata.saveId = newSaveId();
     const auto previous = listSaveStateSlots(console, record.metadata.gameId);
     if (!previous.empty()) record.metadata.timestampUnix = std::max(record.metadata.timestampUnix, previous.front().timestampUnix);
     if (!writeSaveState(console, record, errorOut)) return std::nullopt;
+    const auto verified = readSaveState(console, record.metadata.gameId, record.metadata.slotIndex,
+        record.metadata.coreId, record.metadata.romSha256, errorOut);
+    if (!verified || verified->coreState != record.coreState || verified->metadata.screenshotRgba != record.metadata.screenshotRgba) {
+        if (errorOut && errorOut->empty()) *errorOut = "New save could not be verified; previous saves were retained.";
+        return std::nullopt;
+    }
     if (!pruneSaveStates(console, record.metadata.gameId, limit, errorOut)) return std::nullopt;
     return record.metadata.slotIndex;
 }
@@ -271,6 +356,8 @@ std::optional<int> SaveManager::appendSaveState(adapters::ConsoleId console,
 bool SaveManager::pruneSaveStates(adapters::ConsoleId console, const std::string& gameId,
     std::size_t limit, std::string* errorOut) const {
     if (limit == 0) { if (errorOut) *errorOut = "Save history limit must be at least one."; return false; }
+    std::vector<ArchiveEntry> archive;
+    if (!readArchiveIndex(layout_.saveStatesDir(console, gameId), archive, errorOut)) return false;
     const auto entries = listSaveStateSlots(console, gameId);
     for (std::size_t i = limit; i < entries.size(); ++i) {
         std::error_code ec;
@@ -316,6 +403,10 @@ std::optional<SaveStateRecord> SaveManager::readSaveState(
     if (!parseStateFile(bytes, record, true, errorOut)) {
         return std::nullopt;
     }
+    if (record.metadata.gameId != gameId || record.metadata.slotIndex != slotIndex) {
+        if (errorOut) *errorOut = "Save state identity does not match its game or entry.";
+        return std::nullopt;
+    }
 
     if (!expectedCoreId.empty() && record.metadata.coreId != expectedCoreId) {
         if (errorOut) {
@@ -339,8 +430,20 @@ std::vector<SaveStateSlotMetadata> SaveManager::listSaveStateSlots(
     adapters::ConsoleId console,
     const std::string& gameId
 ) const {
+    return listStates(console, gameId, false);
+}
+
+std::vector<SaveStateSlotMetadata> SaveManager::listArchivedSaveStates(adapters::ConsoleId console,
+    const std::string& gameId, std::string* errorOut) const {
+    return listStates(console, gameId, true, errorOut);
+}
+
+std::vector<SaveStateSlotMetadata> SaveManager::listStates(adapters::ConsoleId console,
+    const std::string& gameId, bool archived, std::string* errorOut) const {
     std::vector<SaveStateSlotMetadata> slots;
     const auto dir = layout_.saveStatesDir(console, gameId);
+    std::vector<ArchiveEntry> archive;
+    if (!readArchiveIndex(dir, archive, errorOut)) return slots;
     std::error_code ec;
     if (!std::filesystem::exists(dir, ec)) {
         return slots;
@@ -356,6 +459,12 @@ std::vector<SaveStateSlotMetadata> SaveManager::listSaveStateSlots(
         SaveStateRecord record;
         if (parseStateFile(bytes, record, false, nullptr) && record.metadata.gameId == gameId &&
             record.metadata.slotIndex >= 0 && entry.path() == saveStatePath(console, gameId, record.metadata.slotIndex)) {
+            const auto named = std::find_if(archive.begin(), archive.end(), [&](const auto& saved) { return saved.slot == record.metadata.slotIndex; });
+            if (archived != (named != archive.end())) continue;
+            if (named != archive.end()) {
+                record.metadata.archiveName = named->name;
+                if (record.metadata.saveId.empty()) record.metadata.saveId = named->id;
+            }
             slots.push_back(std::move(record.metadata));
         }
     }
@@ -363,11 +472,55 @@ std::vector<SaveStateSlotMetadata> SaveManager::listSaveStateSlots(
         if (a.timestampUnix != b.timestampUnix) return a.timestampUnix > b.timestampUnix;
         return a.slotIndex > b.slotIndex;
     });
+    if (archived) std::stable_sort(slots.begin(), slots.end(), [](const auto& a, const auto& b) {
+        auto folded = [](std::string name) { for (auto& ch : name) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch))); return name; };
+        return folded(a.archiveName) < folded(b.archiveName);
+    });
     return slots;
 }
 
+bool SaveManager::archiveSaveState(adapters::ConsoleId console, const std::string& gameId, int slotIndex,
+    const std::string& name, std::string* errorOut) const {
+    if (!validArchiveName(name, errorOut)) return false;
+    const auto record = readSaveState(console, gameId, slotIndex, "", "", errorOut);
+    if (!record) return false;
+    const auto directory = layout_.saveStatesDir(console, gameId);
+    std::vector<ArchiveEntry> archive;
+    if (!readArchiveIndex(directory, archive, errorOut)) return false;
+    if (std::any_of(archive.begin(), archive.end(), [&](const auto& entry) { return entry.slot == slotIndex; })) {
+        if (errorOut) *errorOut = "This save is already archived.";
+        return false;
+    }
+    archive.push_back({slotIndex, record->metadata.saveId.empty() ? newSaveId() : record->metadata.saveId, name});
+    return writeArchiveIndex(directory, archive, errorOut);
+}
+
+bool SaveManager::renameArchivedSaveState(adapters::ConsoleId console, const std::string& gameId, int slotIndex,
+    const std::string& name, std::string* errorOut) const {
+    if (!validArchiveName(name, errorOut)) return false;
+    const auto directory = layout_.saveStatesDir(console, gameId);
+    std::vector<ArchiveEntry> archive;
+    if (!readArchiveIndex(directory, archive, errorOut)) return false;
+    const auto entry = std::find_if(archive.begin(), archive.end(), [&](const auto& saved) { return saved.slot == slotIndex; });
+    if (entry == archive.end()) { if (errorOut) *errorOut = "Archived save no longer exists."; return false; }
+    entry->name = name;
+    return writeArchiveIndex(directory, archive, errorOut);
+}
+
+bool SaveManager::deleteSaveState(adapters::ConsoleId console, const std::string& gameId, int slotIndex, std::string* errorOut) const {
+    const auto directory = layout_.saveStatesDir(console, gameId);
+    std::vector<ArchiveEntry> archive;
+    if (!readArchiveIndex(directory, archive, errorOut)) return false;
+    std::error_code ec;
+    std::filesystem::remove(saveStatePath(console, gameId, slotIndex), ec);
+    if (ec) { if (errorOut) *errorOut = ec.message(); return false; }
+    const auto count = archive.size();
+    std::erase_if(archive, [&](const auto& entry) { return entry.slot == slotIndex; });
+    return count == archive.size() || writeArchiveIndex(directory, archive, errorOut);
+}
+
 bool SaveManager::hasAnySaveState(adapters::ConsoleId console, const std::string& gameId) const {
-    return !listSaveStateSlots(console, gameId).empty();
+    return !listSaveStateSlots(console, gameId).empty() || !listArchivedSaveStates(console, gameId).empty();
 }
 
 } // namespace retroblast::storage

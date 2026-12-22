@@ -1,0 +1,7 @@
+{
+  "id": "pcsx_rearmed",
+  "repository": "https://github.com/libretro/pcsx_rearmed.git",
+  "revision": "e18c57469424764a191275868fa292da5899cb42",
+  "library": "pcsx_rearmed_libretro",
+  "license": "GPL-2.0-or-later"
+}

@@ -4,6 +4,7 @@
 #include "retroblast/host/AudioRingBuffer.hpp"
 #include "retroblast/host/CoreBackend.hpp"
 #include "retroblast/host/VideoBuffer.hpp"
+#include <kit2d/core/OffscreenGlContext.hpp>
 
 #include <atomic>
 #include <condition_variable>
@@ -101,6 +102,11 @@ public:
     bool stepSingleFrame();
 
     bool reset();
+    unsigned discCount() const;
+    unsigned currentDisc() const;
+    std::string discLabel(unsigned index) const;
+    bool selectDisc(unsigned index);
+    unsigned preferredControllerDevice(unsigned port, unsigned fallback) const;
 
     bool applyCheatGroups(
         const std::vector<adapters::CheatGroup>& groups,
@@ -119,6 +125,7 @@ public:
 
     HostState state() const noexcept;
     CoreTimingInfo timingInfo() const;
+    std::string coreVersion() const;
     bool isShutdownRequested() const noexcept;
     std::uint64_t emulatedFrameCount() const noexcept;
 
@@ -135,6 +142,17 @@ private:
     static void inputPollThunk();
     static std::int16_t inputStateThunk(unsigned port, unsigned device, unsigned index, unsigned id);
     static void logPrintfThunk(enum retro_log_level level, const char* fmt, ...);
+    static std::uintptr_t hardwareFramebufferThunk();
+    static retro_proc_address_t hardwareProcThunk(const char* name);
+    bool configureHardware(retro_hw_render_callback* callback);
+    bool initializeHardware(std::string* errorOut);
+    bool resizeHardware(unsigned width, unsigned height);
+    void captureHardwareFrame(unsigned width, unsigned height);
+    std::unique_ptr<kit2d::OffscreenGlContext::Binding> bindHardware();
+    void unloadGameLocked();
+    struct HardwareVideo;
+    std::unique_ptr<HardwareVideo> hardware_;
+    std::string hardwareError_;
 
     bool handleEnvironment(unsigned cmd, void* data);
     void handleVideoRefresh(const void* data, unsigned width, unsigned height, std::size_t pitch);
@@ -161,6 +179,8 @@ private:
     HostConfig config_ {};
     std::unique_ptr<CoreFileSystem> fileSystemBridge_;
     bool vfsNegotiated_ { false };
+    retro_disk_control_ext_callback diskControl_ {};
+    std::vector<std::vector<std::pair<std::string, unsigned>>> controllerTypes_;
     std::unordered_map<std::string, std::string> coreOptions_;
     std::vector<CoreOptionInfo> optionDefinitions_;
     std::unordered_map<std::string, bool> contentFileOverrides_;

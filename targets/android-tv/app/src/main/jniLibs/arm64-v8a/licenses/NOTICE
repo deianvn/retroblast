@@ -2,7 +2,7 @@ RetroBlast
 Copyright (C) 2026 Deyan Rizov and RetroBlast contributors
 
 RetroBlast's original source code is licensed under the GNU General Public
-License, version 3 or (at your option) any later version (GPL-3.0-or-later).
+License, version 2 only (GPL-2.0-only).
 The full license is in LICENSE. The software is provided WITHOUT ANY WARRANTY.
 
 Bundled emulator cores and third-party libraries retain their own copyrights
@@ -16,7 +16,7 @@ Corresponding Source matching each binary release, including changes and build
 scripts; a link to an unrelated or newer GitHub revision is not sufficient.
 
 No commercial games or proprietary console BIOS images are included.
-SwanStation includes the MIT-licensed PCSX-Redux OpenBIOS replacement.
+PCSX-ReARMed provides an HLE BIOS fallback with game-dependent compatibility.
 Release signing private keys, passwords and analytics credentials are not
 licensed source code and must not be published. Include usable build instructions
 and non-secret configuration examples. See docs/LICENSES.md for release guidance.

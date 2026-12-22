@@ -1,17 +1,10 @@
 [
   {
-    "id": "bsnes2014",
-    "repository": "https://github.com/libretro/bsnes2014.git",
-    "revision": "3c1394e042ee444c8248e1b9210e14ea55e836e9",
-    "library": "bsnes2014_performance_libretro",
-    "license": "GPL-3.0"
-  },
-  {
-    "id": "blastem",
-    "repository": "https://github.com/libretro/blastem.git",
-    "revision": "b910633a2564a167939891c1c66b8b8de0c6f22f",
-    "library": "blastem_libretro",
-    "license": "GPL-3.0"
+    "id": "ares_md",
+    "repository": "https://github.com/ares-emulator/ares.git",
+    "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",
+    "library": "ares_md_libretro",
+    "license": "ISC"
   },
   {
     "id": "mgba",
@@ -21,17 +14,31 @@
     "license": "MPL-2.0"
   },
   {
-    "id": "swanstation",
-    "repository": "https://github.com/libretro/swanstation.git",
-    "revision": "c79458aa0b1ec2b19705e4d1f2a9971db9b2590e",
-    "library": "swanstation_libretro",
-    "license": "GPL-3.0"
+    "id": "mupen64plus_next",
+    "repository": "https://github.com/libretro/mupen64plus-libretro-nx.git",
+    "revision": "8623e490a8773fcb6c10f424cebbdb0ac44e88ea",
+    "library": "mupen64plus_next_libretro",
+    "license": "GPL-2.0-or-later"
   },
   {
-    "id": "parallel-n64",
-    "repository": "https://github.com/libretro/parallel-n64.git",
-    "revision": "df52ac47ba39cc9708ce493cd046950d8a51c886",
-    "library": "parallel_n64_libretro",
+    "id": "mednafen_psx",
+    "repository": "https://github.com/libretro/beetle-psx-libretro.git",
+    "revision": "5c56f69e7096a232d9f78eea4bade40f330c72b0",
+    "library": "mednafen_psx_libretro",
+    "license": "GPL-2.0-or-later"
+  },
+  {
+    "id": "pcsx_rearmed",
+    "repository": "https://github.com/libretro/pcsx_rearmed.git",
+    "revision": "e18c57469424764a191275868fa292da5899cb42",
+    "library": "pcsx_rearmed_libretro",
+    "license": "GPL-2.0-or-later"
+  },
+  {
+    "id": "supafaust",
+    "repository": "https://github.com/libretro/supafaust.git",
+    "revision": "642d1d1b6684aa7e306a02a89885f3f5456a5157",
+    "library": "mednafen_supafaust_libretro",
     "license": "GPL-2.0-or-later"
   }
 ]

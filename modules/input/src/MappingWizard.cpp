@@ -26,6 +26,10 @@ void MappingWizard::begin(
     targetDevice_ = std::move(targetDevice);
     adapterActions_ = adapter.actions();
     actions_ = adapterActions_;
+    // Stick clicks keep their existing/default bindings but need no setup steps.
+    std::erase_if(actions_, [](const auto& action) {
+        return action.id == adapters::ActionId::L3 || action.id == adapters::ActionId::R3;
+    });
     originalProfile_ = std::move(existingProfile);
     workingProfile_ = originalProfile_;
     reservedButtons_ = std::move(reservedButtons);
@@ -154,7 +158,11 @@ bool MappingWizard::handleEvent(const WizardCaptureEvent& event, TimePoint now) 
         // The configured single-button in-game hotkey cannot become a gameplay binding.
         if (event.control.kind == PhysicalControlKind::Button &&
             std::find(reservedButtons_.begin(), reservedButtons_.end(), event.control.button) != reservedButtons_.end()) {
-            lastStatusMessage_ = "Reserved for the in-game menu shortcut.";
+            lastStatusMessage_ = targetDevice_.kind == ControllerKind::Keyboard && event.control.scancode() &&
+                *event.control.scancode() != 41 && *event.control.scancode() != 58 && *event.control.scancode() != 59
+                ? "Key is used by the other keyboard controller."
+                : targetDevice_.kind == ControllerKind::Keyboard ? "Reserved for the menu or setup shortcuts."
+                : "Reserved for the in-game menu shortcut.";
             return false;
         }
 
@@ -191,13 +199,13 @@ bool MappingWizard::handleEvent(const WizardCaptureEvent& event, TimePoint now) 
             lastStatusMessage_ = "Hold a button for 2 seconds (L3/R3 supported).";
             return false;
         }
-        if (actionOpt->isAnalog &&
+        if (actionOpt->isAnalog && targetDevice_.kind != ControllerKind::Keyboard &&
             (event.control.kind == PhysicalControlKind::Button ||
              event.control.axis == PhysicalAxis::LeftTrigger || event.control.axis == PhysicalAxis::RightTrigger)) {
             lastStatusMessage_ = "Move an analog stick in the requested direction.";
             return false;
         }
-        if (actionOpt->isAnalog) {
+        if (actionOpt->isAnalog && targetDevice_.kind != ControllerKind::Keyboard) {
             const bool vertical = actionOpt->id == adapters::ActionId::AnalogUp || actionOpt->id == adapters::ActionId::AnalogDown ||
                 actionOpt->id == adapters::ActionId::RightAnalogUp || actionOpt->id == adapters::ActionId::RightAnalogDown;
             const bool verticalAxis = event.control.axis == PhysicalAxis::LeftY || event.control.axis == PhysicalAxis::RightY;
@@ -206,7 +214,7 @@ bool MappingWizard::handleEvent(const WizardCaptureEvent& event, TimePoint now) 
                 return false;
             }
         }
-        if (section_ == MappingSection::Analog && actionOpt->isAnalog) {
+        if (section_ == MappingSection::Analog && actionOpt->isAnalog && targetDevice_.kind != ControllerKind::Keyboard) {
             using A = adapters::ActionId;
             const bool rightStick = actionOpt->id >= A::RightAnalogUp && actionOpt->id <= A::RightAnalogRight;
             const A first = rightStick ? A::RightAnalogUp : A::AnalogUp;
@@ -267,6 +275,15 @@ bool MappingWizard::tick(TimePoint now) {
     if (!action || !pendingReleaseControl_) return false;
     const auto control = *pendingReleaseControl_;
     lastClearedConflict_ = workingProfile_.findConflict(control, action->id);
+    if (targetDevice_.kind == ControllerKind::Keyboard && lastClearedConflict_) {
+        // A keyboard direction may drive both the D-pad and the left analog stick.
+        using A = adapters::ActionId;
+        constexpr A dpad[] {A::DPadUp, A::DPadDown, A::DPadLeft, A::DPadRight};
+        constexpr A analog[] {A::AnalogUp, A::AnalogDown, A::AnalogLeft, A::AnalogRight};
+        for (unsigned i = 0; i < 4; ++i)
+            if ((action->id == dpad[i] && *lastClearedConflict_ == analog[i]) ||
+                (action->id == analog[i] && *lastClearedConflict_ == dpad[i])) { lastClearedConflict_.reset(); break; }
+    }
     if (lastClearedConflict_) workingProfile_.bindings.erase(*lastClearedConflict_);
     workingProfile_.bindings[action->id] = control;
     advanceAfterStep();

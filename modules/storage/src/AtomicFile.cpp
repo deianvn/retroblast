@@ -2,6 +2,12 @@
 
 #include <atomic>
 #include <fstream>
+#if defined(__unix__) || defined(__APPLE__)
+#include <fcntl.h>
+#include <unistd.h>
+#include <cerrno>
+#include <cstring>
+#endif
 
 namespace retroblast::storage {
 namespace {
@@ -53,6 +59,17 @@ bool writeFileAtomic(
         }
     }
 
+#if defined(__unix__) || defined(__APPLE__)
+    const int file = ::open(tempPath.c_str(), O_RDWR);
+    const bool flushed = file >= 0 && ::fsync(file) == 0;
+    const auto flushError = errno;
+    if (file >= 0) ::close(file);
+    if (!flushed) {
+        std::filesystem::remove(tempPath, ec);
+        if (errorOut) *errorOut = "Cannot flush new file: " + std::string(std::strerror(flushError));
+        return false;
+    }
+#endif
     std::filesystem::rename(tempPath, targetPath, ec);
     if (ec) {
         std::error_code removeEc;
@@ -62,6 +79,23 @@ bool writeFileAtomic(
         }
         return false;
     }
+
+#if defined(__unix__) || defined(__APPLE__)
+    const auto parent = targetPath.has_parent_path() ? targetPath.parent_path() : std::filesystem::path(".");
+    const int directory = ::open(parent.c_str(), O_RDONLY | O_DIRECTORY);
+    if (directory < 0) {
+        if (errorOut) *errorOut = "Cannot flush directory after writing file.";
+        return false;
+    }
+    const int result = ::fsync(directory);
+    const auto directoryError = errno;
+    ::close(directory);
+    // Some removable-storage filesystems do not support syncing directories.
+    if (result != 0 && directoryError != EINVAL && directoryError != ENOTSUP) {
+        if (errorOut) *errorOut = "Cannot flush directory: " + std::string(std::strerror(directoryError));
+        return false;
+    }
+#endif
 
     return true;
 }

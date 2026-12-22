@@ -1,0 +1,565 @@
+# RetroBlast menu reference and tutorial guide for AI agents
+
+Last checked against the source: **2026-12-22**.
+
+This is the repository's maintained reference for explaining RetroBlast to people.
+It describes implemented behavior, including the split keyboard controllers and
+named save archive. Read [AGENTS.md](AGENTS.md) for the upkeep rule. Build and
+packaging instructions remain in [README.md](README.md).
+
+## How to use this guide
+
+- Quote visible labels. Uppercase below reflects the application's rendered text;
+  core and file names retain their own spelling. Labels containing `<...>` are
+  templates, not literal menu items.
+- Describe semantic inputs: **OK**, **Back**, **Menu**, **Start**, and directions.
+  Gamepad OK/Back and the in-game menu shortcut are configured per controller.
+- Give a starting screen, prerequisites, numbered steps and expected result.
+  Avoid “press Down four times”: rows, page sizes and optional entries vary.
+- Verify core-specific options in the running build or the linked source. A
+  console's presence on the home screen does not prove its core is bundled.
+- If implementation changes, update the menu catalog, affected tutorials, source
+  links and checked date together. This document is not a promise of future features.
+
+## Navigation vocabulary
+
+| Input | Meaning and exceptions |
+|---|---|
+| Up / Down | Move through the current list or setup section. Holding a direction repeats after 350 ms, every 85 ms thereafter. |
+| OK | Open or activate the highlighted item. Recording a controller input instead requires a continuous two-second hold, followed by release. |
+| Back | Usually return or cancel. On the home screen it exits the frontend. On the pause menu it resumes gameplay directly. In the file browser it can navigate to a parent before leaving. |
+| Left / Right | Depends on screen: game-list pages, setting values, player assignment, keyboard keys, or Recent/Archive panes. |
+| Menu | A context action whose meaning is listed per screen. During gameplay use the configured in-game menu shortcut. |
+| Start | Starts/continues player assignment. Also opens save actions where documented. It is separate from the game's Start action. |
+
+Outside text entry, desktop keyboard defaults are arrows for navigation,
+Enter/keypad Enter/Space for OK, Escape/Backspace for Back, M/Tab for Menu, and P
+for Start. During keyboard gameplay ordinary letter shortcuts are gameplay keys;
+Escape opens the pause menu. During text entry Space and letters type characters.
+
+Do not tell a user to hold every menu selection for two seconds. That duration
+applies to navigation registration and gameplay mapping wizards only. Menu repeat
+is disabled during gameplay and those recording wizards.
+
+## Menu map
+
+```text
+SELECT CONSOLE
+  NES / SNES / Sega Genesis / Nintendo 64 / PlayStation / Game Boy
+    ROMS
+      <game> -> LOADING... -> SELECT CONTROLLERS -> LOADING... -> game
+      BROWSE FOR ROM FILE -> KitFS file browser
+      CHANGE SOURCE DIRECTORY -> folder picker or per-core folder list
+      CORE FOLDERS & SOURCES -> all core folders and network sources
+    CONFIGURE CONTROLLER
+      gamepad: BUTTONS / ANALOG
+      keyboard: KEYBOARD 1 / LEFT and KEYBOARD 2 / RIGHT
+    VIDEO
+    SETTINGS
+  RECONFIGURE NAVIGATION
+
+game -> configured menu shortcut -> PAUSED
+  RESUME / SAVE / LOAD / RESET / CHEATS
+  P<n> ANALOG: ON/OFF              [conditional]
+  DISC: <current>/<count>         [conditional]
+  CLOSE
+
+LOAD / RECENT AND ARCHIVE
+  RECENT / NEWEST FIRST  <-- Left / Right -->  ARCHIVE / BY NAME
+  selected save -> OK loads; Menu/Start opens SAVE ACTIONS
+    Recent: ADD TO ARCHIVE / DELETE SAVE / CANCEL
+    Archive: RENAME / DELETE SAVE / CANCEL
+```
+
+`ArchiveGames` in the source is the **ZIP member picker**, not the named save
+Archive. Never conflate the two in tutorials.
+
+## Home: SELECT CONSOLE
+
+The home menu is vertical. Its ordered console labels are **NES**, **SNES**,
+**Sega Genesis**, **Nintendo 64**, **PlayStation**, and **Game Boy**. The separated
+bottom entry is **RECONFIGURE NAVIGATION**. Selecting a console prepares its core
+and opens its submenu, with ROMS initially selected. Back exits the frontend.
+
+| Console | Current default/selection | Important tutorial detail |
+|---|---|---|
+| NES | FCEUmm | NES Game Genie cheats use six or eight allowed letters. |
+| SNES | Supafaust | Available core options differ from older SNES integrations. |
+| Sega Genesis | ares Mega Drive | Standard cartridge ROMs, two six-button controllers, no BIOS. Existing ROM folders migrate from BlastEm; save states are core-specific. |
+| Nintendo 64 | Mupen64Plus-Next, accelerated GLideN64 | Four ports; independent C-buttons and existing stick mappings are preserved. VIDEO offers Angrylion/CXD4 as an explicit software alternative; restart the game after changing renderer. No xBRZ or extra renderer thread. ParaLLEl states are incompatible; ROM folders, library metadata, frontend video preferences and cartridge/pak saves carry over. |
+| PlayStation | Auto, Beetle PSX or PCSX-ReARMed | Core preference is under SETTINGS. BIOS and multi-disc behavior are described below. |
+| Game Boy | mGBA family | One menu covers GB, GBC and GBA; the ROM format chooses the model. |
+
+## Console submenu
+
+These four entries appear in this order for a selected console:
+
+| Label | Purpose | Result |
+|---|---|---|
+| ROMS | Select a game, browse a file or change its source. | Opens the console's game list. |
+| CONFIGURE CONTROLLER | Map gameplay inputs for this console. | Gamepad sections or the two keyboard sections, depending on how setup was entered. |
+| VIDEO | Edit frontend display options and core-advertised graphics/system options. | Saved per core; some options apply on the next ROM load. |
+| SETTINGS | Set Recent-save retention; for PlayStation, choose the PS1 core. | Changes persist automatically. |
+
+Back returns to SELECT CONSOLE. Cheats are in the in-game menu, not this submenu.
+Missing cores can prevent ROM/controller/video actions from opening successfully.
+
+## ROMS, ZIPs and loading
+
+| Item/action | What it does |
+|---|---|
+| `<game title>` + OK | Begins loading that game, then player assignment. |
+| Up / Down | Select individual games and trailing actions. |
+| Left / Right | Previous/next page of the game list; these do not switch save panes here. |
+| BROWSE FOR ROM FILE | Open KitFS with the selected console's extension filter and the custom Play action. |
+| CHANGE SOURCE DIRECTORY | Pick the core's ROM directory. If the console has multiple registered cores, first choose the core folder to edit. |
+| CORE FOLDERS & SOURCES | Open the complete core-folder/source configuration screen. |
+| Menu | Shortcut to the console's default-core ROM-folder picker. |
+| Back | Return to the console submenu. |
+
+Folder listings do not import ROMs. Cartridge ROMs are read from their original
+source when selected. ZIPs with one matching game load that member; ZIPs with
+several matching games open a list headed **CHOOSE A GAME FROM THIS ZIP ARCHIVE**.
+Choose a member and press OK. ZIP-member lists do not have the three source actions.
+Game Boy ZIP collections can contain several supported Game Boy models.
+
+The animated **LOADING...** screen can show **READING ROM**, **OPENING ZIP ARCHIVE**,
+**PREPARING EMULATOR** or **STARTING GAME**. Back requests cancellation. A current
+file operation may need to finish before **CANCELLING...** closes; a second press
+does not force-terminate it. Authentication failures may open a credential prompt.
+
+Supported file extensions come from the console adapters. In particular, PS1
+disc ZIPs are not offered: retain CUE companion BIN files together, or use CHD.
+PS1 CUE/BIN, CHD and M3U sources can stream through KitFS VFS. Local BIOS and saves
+are separate from the ROM source. Other file-based cores may need a temporary
+session file; do not promise every core streams every format.
+
+## File browser, source registration and core folders
+
+The browser shows configured/local sources, discovered network sources and folder
+favourites where available. Discovery depends on the network; entering a server
+manually is a supported alternative. OK opens a source or folder. Files are
+filtered for the selected console; Game Boy browsing combines GB/GBC/GBA formats.
+**Play** is RetroBlast's custom file action. Folder favourites remain available;
+copy/cut/paste, archive extraction, executable installation and other general
+file-manager actions are not enabled in RetroBlast's browser.
+
+For directory selection, enter the intended folder and activate
+**Set as <core display name> ROMs Folder**. **Start** is an additional shortcut to
+select that directory when a credential/conflict modal is not open. Browser Back
+may go to a parent folder; Menu leaves the browser when no such modal is active.
+
+### Add source form
+
+Open the browser's Add Source entry, or use **+ ADD NETWORK / LOCAL SOURCE
+(WEBDAV / FTP / SMB)** in core folders. The form supports the following fields:
+
+| Visible label | Purpose / operation |
+|---|---|
+| PROTOCOL | Left/Right or OK cycles SMB, SMBS, FTP, FTPS, WEBDAV, WEBDAVS and LOCAL. |
+| LABEL (OPT) | Friendly source name; leaving it blank generates one. |
+| SERVER/SHARE | SMB server or server/share, such as `192.0.2.10/Games`. A server alone allows share browsing. |
+| HOST / PATH | Remote host and path for FTP/WebDAV variants. |
+| LOCAL PATH | Local source directory when LOCAL is selected. |
+| USER (OPT), PASS (OPT) | Remote credentials, when required. An empty field may mean guest access or a later server prompt. |
+| DOMAIN (OPT) | Optional SMB domain/workgroup; shown for SMB protocols. |
+| SAVE LOGIN | Persist credentials for reconnect, or keep them for this session only. |
+| FILENAME ENC | Per-source filename encoding or APP DEFAULT, for incorrectly decoded remote filenames. |
+| ADD & BROWSE | Register and immediately browse when the form was opened from the browser. |
+| ADD SOURCE | Register the source when opened from core settings. |
+| CANCEL / Back | Close without adding the source. |
+
+Use Up/Down between fields. OK on a text field opens the on-screen keyboard;
+SHIFT, SPACE, BKSP and DONE operate that keyboard. DONE finishes field entry;
+it does not submit the whole source form. Hardware typing is also supported.
+Existing-source authentication prompts belong to KitFS and may have different
+labels from this Add Source form; use the buttons actually visible there.
+The protocol selector lists these labels regardless of which optional network
+backends a particular build enables. Check the target build before promising
+FTP/WebDAV connectivity in a platform-specific tutorial.
+
+### Core-folder screen
+
+| Row template | OK | Menu/Start |
+|---|---|---|
+| `<core> (<console>) - SET ROMS FOLDER` | Choose its source directory. | Rescan that core's configured folder. |
+| `RESET <core> TO DEFAULT ROMS FOLDER` | Clear the custom path and rescan the default. Appears only for custom paths. | No separate action. |
+| DEFAULT FILENAME ENCODING (KITFS) | Cycle the app's fallback filename encoding; Left/Right also changes it. | No separate action. |
+| + ADD NETWORK / LOCAL SOURCE (WEBDAV / FTP / SMB) | Open Add Source. | No separate action. |
+| `SOURCE: <label>` | Browse the registered source. | Remove that source registration; this does not delete remote ROM files. |
+
+Changing a Game Boy family source through its folder picker applies the selected
+folder to the family filters. Existing model-specific identity/save files remain
+separate internally. The core-folder screen can still list internal core aliases.
+
+## Navigation registration: CONTROLLER NAVIGATION
+
+New gamepads enter this wizard automatically. To repeat it manually, open
+**SELECT CONSOLE → RECONFIGURE NAVIGATION** with the controller being configured.
+If entered by keyboard/remote without a target, press a button on the target pad.
+
+Complete these prompts in order, holding each for two seconds and releasing
+before recording the next:
+
+1. **OK** — button that selects menu items.
+2. **BACK** — button that returns/cancels in menus.
+3. **UP** — the controller's upward menu direction.
+4. **DOWN** — downward menu direction.
+5. **LEFT** — leftward menu direction.
+6. **RIGHT** — rightward menu direction.
+7. **MENU HOTKEY** — hold one button or all buttons of a combination together.
+
+D-pad directions can be reported as buttons or axes. There is no separate
+single-button/combination choice for the hotkey. Completion saves automatically;
+keyboard Escape or remote Back cancels. Profiles are reused on reconnect.
+
+A newly detected gamepad during gameplay pauses the game, opens navigation
+registration, then player-side selection, then PAUSED. Choose RESUME explicitly
+after setup. Several newly connected gamepads are handled in sequence.
+
+## Gameplay controls: CONFIGURE CONTROLLER
+
+Open **<console> → CONFIGURE CONTROLLER** using OK on the gamepad to configure.
+The entering pad is the target, not whichever device connected first. If no target
+was selected, press OK on the desired gamepad.
+
+| Section | Purpose |
+|---|---|
+| BUTTONS | Map D-pad, action buttons, optional turbo and Select/Start (Mode/Start on Genesis). The console diagram omits sticks and tilts about 45 degrees for L/R, L1/R1 and L2/R2. Genesis C stays on the face. |
+| ANALOG / ONE STICK | Record the four directions of one stick. |
+| ANALOG / TWO STICKS | Record both sticks for PlayStation. |
+
+Up/Down selects the section; Left selects BUTTONS and Right selects ANALOG.
+OK starts that section's wizard. Hold the requested input for two seconds until
+the bar fills, then release the button or return the stick to center. Each
+completed section saves automatically on its final release and returns to this
+page. There is no normal confirmation-button step. A disk-write failure can show
+**SAVE FAILED / OK: RETRY** instead.
+
+Select, then Start, are the last button prompts when those actions exist for the
+console. There are no dedicated L3/R3 setup prompts; physical stick clicks can
+still be used as gameplay buttons where accepted. NES button order is D-pad
+Up/Down/Left/Right, B, A, Turbo B, Turbo A, Select, Start. Other console actions
+come from their adapter. Skipping an optional step removes it; a required step
+needs an existing valid mapping before it can be skipped.
+
+While a gamepad input is being recorded, the target pad's ordinary menu actions
+do not cancel or confirm the wizard. Keyboard Escape / remote Back cancels;
+keyboard/remote Left goes to the previous prompt and Right skips a prompt.
+Saving or canceling one section preserves the other section's mappings. A
+single-button menu hotkey is reserved; a combination's members remain available
+individually, while the complete menu combination is rejected as a game binding.
+
+## Keyboard controllers: two independent sections
+
+With a hardware keyboard connected, enter **<console> → CONFIGURE CONTROLLER**
+using the keyboard. The page has **KEYBOARD 1 / LEFT** and **KEYBOARD 2 / RIGHT**.
+Pressing OK on a gamepad on this page switches to that gamepad's setup.
+
+1. Select the keyboard side using Up/Down or Left/Right.
+2. Press OK to start its mapping wizard.
+3. Hold each requested key for two seconds, then release it.
+4. The final release saves that side automatically. Repeat for the other side.
+
+Arrow keys, Enter, Space and Backspace can be recorded as gameplay keys without
+activating their usual menu actions. Escape cancels, F1 returns to the previous
+prompt, and F2 skips. Keys used by the other side are protected against accidental
+overlap. Native analog directions can also be mapped to keys.
+
+| Default | Keyboard 1 (Left) | Keyboard 2 (Right) |
+|---|---|---|
+| D-pad | W / S / A / D | Up / Down / Left / Right arrows |
+| B / A | F / G | O / P |
+| NES Turbo B / Turbo A | R / T | [ / ] |
+| Select / Start | 1 / 2 | Backspace / Enter |
+
+These names identify keyboard layouts, not fixed player numbers. Either side can
+be assigned to either player, or used alongside a gamepad. Mappings persist per
+console; Game Boy-family setup edits are shared across its three models.
+
+## Player assignment: SELECT CONTROLLERS
+
+This screen appears before an interactive game launch and after in-game new-pad
+registration. It shows PLAYER 1, UNASSIGNED and the other supported PLAYER slots.
+Keyboard entries are **Keyboard 1 (Left)** and **Keyboard 2 (Right)**.
+
+Each gamepad moves itself using its menu Left/Right. Each keyboard side uses its
+configured gameplay D-pad Left/Right. The strip's logical order is:
+
+```text
+PLAYER 1 <-> UNASSIGNED <-> PLAYER 2 <-> PLAYER 3 <-> PLAYER 4
+```
+
+Only supported ports appear. From UNASSIGNED, Left claims Player 1 and Right
+claims Player 2. Right from Player 1 returns that device to UNASSIGNED; Left from
+Player 2 does the same. A device cannot silently replace an occupied slot: move
+the existing device out first. Player 1 must be assigned, and pending disconnects
+must be resolved, before starting.
+
+Press OK/Start on **START: PLAY** to begin; the post-registration variant shows
+**OK: CONTINUE** and returns to PAUSED. Preferences are saved by game and device
+identity. A gamepad is preferred for initial Player 1 assignment when available;
+a keyboard can fill Player 1 when no gamepad is available.
+
+If an assigned controller disconnects during play, **CONTROLLER DISCONNECTED**
+pauses the game. Reconnect it, or use **SELECT: ASSIGN REPLACEMENT** for player
+selection. **BACK: EXIT TO LIBRARY** closes the session; Back does not resume a
+missing controller. Reconnect order does not determine player identity.
+
+## VIDEO
+
+Path: **SELECT CONSOLE → <console> → VIDEO**. Up/Down highlights an option;
+Left selects the previous value, Right or OK selects the next. Changes save
+automatically. Back returns to the console submenu.
+
+| Fixed option | Values / purpose |
+|---|---|
+| ASPECT RATIO | CORE uses the core's aspect ratio; 4:3 forces that ratio; FILL SCREEN fills the display. |
+| INTEGER SCALING | ON uses whole-number scaling when it fits; OFF permits fractional scaling. |
+| TEXTURE FILTER | NEAREST keeps pixel edges sharp; LINEAR smooths scaled pixels. |
+
+Additional rows are provided by the active core. They can include video,
+graphics, system and accuracy options; categorized audio/input/DIP-switch rows
+are filtered out. Do not prescribe a universal palette, resolution or PGXP menu.
+Read the selected row's description and actual values. Some changes take effect
+only when the game is loaded again. PS1/N64 currently use software rendering;
+this frontend does not enable their hardware GPU rendering contexts.
+
+## SETTINGS
+
+Path: **SELECT CONSOLE → <console> → SETTINGS**.
+
+| Label | Inputs and effect |
+|---|---|
+| SAVE HISTORY LIMIT (PER GAME) | Left decreases, Right increases; range 1–1000, default 20. Menu resets it to 20. This limits Recent states, not Archive. Lowering it immediately prunes older Recent states for this emulator. |
+| PS1 CORE | PlayStation only. Left/Right or OK cycles AUTO, BEETLE PSX, PCSX-REARMED. Menu resets AUTO. Affects subsequent launches. |
+
+The Game Boy family shares new retention/video settings. Other consoles keep
+their own settings. Changes save automatically; Back returns.
+
+PlayStation AUTO selects Beetle when an appropriate local BIOS is present, and
+PCSX-ReARMed/HLE without one. Lower-end Android devices also prefer PCSX in AUTO.
+A failed Beetle launch can retry PCSX. Recognized BIOS filenames are
+`scph5500.bin`, `scph5501.bin`, and `scph5502.bin`, each 512 KiB, under the app's
+BIOS directory. HLE compatibility varies. Do not imply the app downloads a BIOS.
+States remain tied to the producing core; changing the core is not a save-state
+conversion. Old SwanStation states remain on disk but are not offered by the
+replacement PS1 cores.
+
+## PAUSED: in-game menu
+
+Open using the registered in-game menu hotkey; keyboard Escape and supported TV
+remote Back/Menu also open it. Up/Down selects an entry.
+
+| Entry | Action | Result |
+|---|---|---|
+| RESUME | OK | Continue the game. Back anywhere on PAUSED also resumes directly. |
+| SAVE | OK | Immediately append a new Recent save, rotating older Recent entries as needed. Stay paused. |
+| SAVE, after saving | Menu/Start | Open save actions for the last save written in this session. |
+| LOAD | OK | Open Recent/Archive with the latest Recent state selected. |
+| RESET | OK | Reset and resume the emulator, preserving stored saves and reapplying cheats. |
+| CHEATS | OK | Manage cheat groups for the current game. |
+| `P<n> ANALOG: ON/OFF` | OK toggles; Left disables; Right enables | Appears for assigned gamepads with a complete saved stick mapping and an applicable console. Off blocks gameplay stick movement, including stick-to-D-pad and stick-driven game actions; physical D-pad/buttons/triggers remain usable. |
+| `DISC: <current>/<count>` | OK/Right next disc; Left previous | Appears when the loaded content exposes multiple discs, for example an M3U playlist. Changes while paused. |
+| CLOSE | OK | Save battery RAM, unload the game/core and return to SELECT CONSOLE. It does not create a new save state. |
+
+Analog and Disc entries appear between Cheats and Close when applicable. Do not
+describe Close or another action by a fixed row number. RESET is not deletion of
+save files; SAVE is not a named-archive operation until the follow-up is chosen.
+
+## LOAD: Recent and named Archive
+
+The screen title is **LOAD / RECENT AND ARCHIVE**. The left pane is **RECENT /
+NEWEST FIRST**; the right pane is **ARCHIVE / BY NAME**.
+
+| Input | Behavior |
+|---|---|
+| Open LOAD | Focus the newest Recent save, even if Archive was selected on a previous visit. |
+| OK | Load the selected state, first saving current progress as a new Recent checkpoint; successful loading resumes gameplay. |
+| Up / Down | Browse the current pane. |
+| Right | Switch to Archive only if it has entries; already in Archive, stay there. |
+| Left | Return to the previously selected Recent entry; already in Recent, stay there. |
+| Menu / Start | Open SAVE ACTIONS for the selected entry. An available X/Y-style button can also open these actions. |
+| Back | Return to the pause menu; it does not load a state. |
+
+The latest Recent row has a LATEST label. The screen shows timestamps, a preview
+when available, and core/version information. Archive sorts by name and remembers
+the focused save through renaming. Empty Archive displays an explanatory message
+and cannot take focus. An Archive-only game can still load by switching Right.
+
+Recent defaults to 20 entries per game; every save allocates a fresh identity.
+Archive entries are extra, excluded from retention and untouched when loaded.
+Loading an Archive entry does not send later saves back into that archive.
+Battery RAM/memory cards are stored separately from both state lists.
+
+### SAVE ACTIONS, naming and deletion
+
+| Context | Actions |
+|---|---|
+| Recent entry, including the post-save action | ADD TO ARCHIVE / DELETE SAVE / CANCEL |
+| Archived entry | RENAME / DELETE SAVE / CANCEL |
+
+ADD TO ARCHIVE opens a suggested name such as `Save 14 - <timestamp>`. SAVE starts
+focused, so OK accepts the suggestion immediately. Typing replaces the initially
+selected name. Quick tags are **Level Start**, **Before Boss**, **Checkpoint**,
+**Secret Area**, **Clean Run**, and **Use Default**. The on-screen keyboard has
+SHIFT, SPACE, BACKSPACE and SAVE; Menu/Start can also submit the name. Names allow
+punctuation and have a 192-byte limit. Back cancels without undoing an already
+completed rotating save. RENAME uses the same dialog with the existing name.
+
+DELETE SAVE opens **DELETE THIS SAVE?** with **KEEP SAVE** selected. Highlight
+**DELETE SAVE** and press OK to remove it. Back or KEEP SAVE leaves it intact.
+
+An archived state whose reported core version differs from the installed core
+opens **CORE VERSION CHANGED**. **CANCEL** is selected initially; **TRY LOADING**
+permits an explicit attempt, which the core can still reject. Different PS1-core
+states are filtered out instead of being silently converted.
+
+Archiving/renaming updates a small index without rewriting the state/thumbnail
+bundle. New states carry UUID/core-version metadata; legacy states remain
+readable. Archives are local, with no configured cloud sync.
+
+## CHEATS
+
+Path: **game → PAUSED → CHEATS**. The screen lists saved groups and
+**ADD NEW CHEAT / COMPOSITE CHEAT**.
+
+| Input on the group list | Action |
+|---|---|
+| Up / Down | Select a group or the add row. |
+| OK on a group | Toggle all codes in that group on/off together. |
+| OK on the add row, or Menu | Open the custom code keyboard for a new group. |
+| Right on a group | Append a code to that existing group. |
+| Left on a group | Delete that group immediately; there is no confirmation dialog. |
+| Back | Save/apply changes and return to PAUSED. |
+
+On the code keyboard, directions select keys and OK activates a key. **DELETE**
+removes a character; **ADD CODE** validates and adds the code. Continue entering
+codes to make a composite group, then Start/Back finishes editing that group.
+Back again leaves the cheat screen. Valid groups are persisted and reapplied.
+
+NES Game Genie accepts six or eight letters from **APZLGITYEOXUKSVN**. Other
+consoles use their adapter's advertised format and character set; do not reuse
+NES letters or claim every core supports the same raw-code syntax.
+
+## Ready-to-adapt tutorials
+
+### First game from a local folder
+
+1. Starting on SELECT CONSOLE, finish navigation registration if a new pad prompts for it.
+2. Choose the console, then ROMS.
+3. Highlight CHANGE SOURCE DIRECTORY and press OK. If core rows appear, choose the intended core's SET ROMS FOLDER row.
+4. Browse to the directory containing the games. Activate Set as <core> ROMs Folder, or use Start to select the directory.
+5. Back in ROMS, highlight a game and press OK. If a ZIP-member list appears, choose the intended member.
+6. Wait for loading, assign a controller/keyboard to PLAYER 1, and activate START: PLAY.
+7. Expected result: gameplay starts. The ROM stays at its source; future saves use local app storage.
+
+### Add an SMB ROM source
+
+1. Starting in <console> → ROMS, choose BROWSE FOR ROM FILE.
+2. At Sources, open Add Source. Choose SMB under PROTOCOL.
+3. Enter the server/share in SERVER/SHARE, for example `192.0.2.10/Games`; fill USER/PASS/DOMAIN only as required by that server.
+4. Choose whether SAVE LOGIN should retain those credentials, then activate ADD & BROWSE.
+5. Browse to a matching ROM and open it/use Play, or return to CHANGE SOURCE DIRECTORY to set a persistent ROM-list folder.
+6. If the server requests authentication, complete the visible KitFS credential prompt; OK on a text field can open its keyboard.
+7. Expected result: the selected ROM loads from that source. Adding the source alone does not choose every console's ROM directory.
+
+### Configure a gamepad's buttons and stick
+
+1. On SELECT CONSOLE, choose the intended console.
+2. Use that gamepad's configured OK to enter CONFIGURE CONTROLLER.
+3. Select BUTTONS, press OK, and follow each two-second hold/release prompt through Select and Start where present.
+4. After the automatic save returns to the page, choose ANALOG and press OK.
+5. Hold each requested stick direction, then return to neutral; configure both sticks if PlayStation prompts for both.
+6. Expected result: the two sections save independently. Canceling a wizard leaves its earlier saved section intact.
+
+### Two people sharing one keyboard
+
+1. Connect the keyboard. Use it to open <console> → CONFIGURE CONTROLLER.
+2. Configure KEYBOARD 1 / LEFT, then KEYBOARD 2 / RIGHT. Hold each key for two seconds and release; F1/F2 navigate prompts and Escape cancels.
+3. Open a game from ROMS and wait for SELECT CONTROLLERS.
+4. Use each layout's configured Left/Right to choose a player side. If Player 1 is occupied, move that layout/device to UNASSIGNED first.
+5. Press Enter/OK to play. Expected result: both layouts control their assigned players, with independent mappings. Single-player consoles still expose only one player slot.
+
+### Save quickly, or keep a named milestone
+
+1. During gameplay, open the in-game menu and select SAVE. The rotating save is complete immediately; remain paused.
+2. To keep it, leave SAVE highlighted and press Menu/Start.
+3. Choose ADD TO ARCHIVE. Accept the suggested name with OK, select a quick tag, or enter a custom name and activate SAVE.
+4. Expected result: this state is protected from Recent rotation. Canceling step 3 leaves the normal Recent save intact.
+
+### Load latest, an older checkpoint, or a named archive
+
+1. During gameplay, open PAUSED and choose LOAD.
+2. For the latest Recent save, press OK immediately. For an older one, use Up/Down before OK.
+3. For a named milestone, press Right, browse Archive by name, and press OK. Left returns to the previous Recent selection.
+4. If a core-version warning appears, choose CANCEL or deliberately select TRY LOADING.
+5. Expected result: current progress is first saved into Recent, then the selected state loads and gameplay resumes. The archived original remains unchanged.
+
+### Add several codes to one cheat group
+
+1. With a game running, open PAUSED → CHEATS → ADD NEW CHEAT / COMPOSITE CHEAT.
+2. Enter a code using the allowed-character keyboard and activate ADD CODE.
+3. Enter another code and activate ADD CODE again; it joins the same group.
+4. Press Start/Back to finish the group. OK on its row toggles every included code together.
+5. Press Back to return to PAUSED, then RESUME to play with the enabled group.
+
+### Change retention or switch a PS1 core
+
+1. Starting on SELECT CONSOLE, open the console's SETTINGS.
+2. For retention, select SAVE HISTORY LIMIT (PER GAME) and use Left/Right. Lowering the value immediately removes older Recent states; archives are retained.
+3. For PlayStation only, select PS1 CORE and cycle AUTO, BEETLE PSX or PCSX-REARMED.
+4. Back returns; settings are already saved. Core changes apply on a later launch, and do not convert existing states.
+
+## Configuration reset and storage locations
+
+There is a RECONFIGURE NAVIGATION item, but no dedicated “Forget All Controllers”
+menu entry. For a manual reset, quit RetroBlast first and identify its persistent
+storage root; the desktop default on macOS is:
+
+```text
+~/Library/Application Support/retroblast/retroblast/
+```
+
+| Relative path | Purpose |
+|---|---|
+| `profiles/navigation_profiles.rbcfg` | Navigation registration. Removing only this file makes gamepads register navigation again. |
+| `profiles/controller_profiles.rbcfg` | Gameplay mappings, including keyboard sides; separate from navigation. |
+| `profiles/emulator_settings.rbcfg` | Retention limits and PS1 core preference. |
+| `profiles/video_<core>.rbcfg` | Display/core options. |
+| `saves/battery/<console>/<game>.srm` | Battery RAM / memory-card data. |
+| `saves/states/<console>/<game>/` | Recent and archived state bundles, with `archive.rbcfg` for named-archive membership. |
+
+An explicit data-directory override changes these locations. Android uses its app
+storage directories; tvOS separates persistent data from cacheable ROM/BIOS data.
+Do not tell someone to delete the whole application-support directory merely to
+reset navigation; that also contains saves and other configuration.
+
+## Source map for future updates
+
+Use renderer labels plus their handlers as the final check. These files are local
+source references, not extra menu entries.
+
+| Subject | Source |
+|---|---|
+| Screens and state | [TvFrontendApp.hpp](modules/frontend-tv/include/retroblast/frontend/TvFrontendApp.hpp) |
+| Home, ROMs, sources, credentials form, assignment, cheats, keyboard dispatch | [TvFrontendApp.cpp](modules/frontend-tv/src/TvFrontendApp.cpp) |
+| Console submenu, Video, Settings and PS1 selection | [ConsoleMenus.cpp](modules/frontend-tv/src/ConsoleMenus.cpp) |
+| New-controller registration and reconnect flow | [NavigationSetup.cpp](modules/frontend-tv/src/NavigationSetup.cpp) |
+| Gamepad and split-keyboard setup pages | [ControllerConfiguration.cpp](modules/frontend-tv/src/ControllerConfiguration.cpp) |
+| Pause entries and conditional Analog/Disc actions | [PauseMenu.cpp](modules/frontend-tv/src/PauseMenu.cpp) |
+| Recent/Archive, naming, quick tags, deletion, version warning | [SaveHistoryMenu.cpp](modules/frontend-tv/src/SaveHistoryMenu.cpp) |
+| Loading/cancellation and launch stages | [GameLoading.cpp](modules/frontend-tv/src/GameLoading.cpp) |
+| Menu hold-repeat timing | [MenuNavigationRepeat.hpp](modules/frontend-tv/include/retroblast/frontend/MenuNavigationRepeat.hpp) |
+| Logical keyboard identities and defaults | [KeyboardController.hpp](modules/input/include/retroblast/input/KeyboardController.hpp), [MappingProfile.cpp](modules/input/src/MappingProfile.cpp) |
+| Wizard capture order, exclusions and hold/release rules | [MappingWizard.cpp](modules/input/src/MappingWizard.cpp), [NavigationProfile.hpp](modules/input/include/retroblast/input/NavigationProfile.hpp) |
+| Player movement and occupied-slot rules | [PortAssigner.cpp](modules/input/src/PortAssigner.cpp) |
+| Physical buttons/keys and menu events | [TvPlatform.cpp](modules/platform/src/TvPlatform.cpp), [ControllerInput.cpp](modules/platform/src/ControllerInput.cpp), [KeyboardInput.cpp](modules/platform/src/KeyboardInput.cpp) |
+| Console names, core registration and Game Boy grouping | [CoreRegistry.cpp](modules/console-adapters/src/CoreRegistry.cpp), [ConsoleGroups.hpp](modules/console-adapters/include/retroblast/adapters/ConsoleGroups.hpp) |
+| Supported ROM extensions and gameplay actions | [NesAdapter.cpp](modules/console-adapters/src/NesAdapter.cpp), [StandardConsoleAdapter.cpp](modules/console-adapters/src/StandardConsoleAdapter.cpp) |
+| Save/archive behavior and storage paths | [SaveManager.cpp](modules/storage/src/SaveManager.cpp), [StorageLayout.cpp](modules/storage/src/StorageLayout.cpp), [PlatformPaths.cpp](modules/platform/src/PlatformPaths.cpp) |
+| Current implemented workflow checks | [FrontendUiTests.cpp](tests/FrontendUiTests.cpp), [InputRoutingTests.cpp](tests/InputRoutingTests.cpp), [StorageTests.cpp](tests/StorageTests.cpp) |
+
+For embedded KitFS labels, also inspect the configured KitFS dependency's
+`src/ui/controller/ActionPolicy.cpp`, `src/ui/controller/ContextMenu.cpp` and `src/ui/view/`; its
+available actions are restricted by RetroBlast's setup code.

@@ -79,11 +79,15 @@ void PortAssigner::prepopulatePreferences(const std::vector<SavedPortPreference>
     // If Player 1 is still unassigned and there is at least one eligible device,
     // prepopulate Player 1 for fast launch; all other devices stay Unassigned unless saved.
     if (!ports_.empty() && !ports_[0].assignedDeviceId.has_value()) {
-        for (const auto& dev : connectedDevices_) {
-            if (isEligible(dev)) {
-                ports_[0].assignedDeviceId = dev.runtimeId;
-                break;
+        // Keep physical gamepads preferred when a keyboard is also available.
+        for (const auto kind : {ControllerKind::Gamepad, ControllerKind::Keyboard, ControllerKind::TvRemote}) {
+            for (const auto& dev : connectedDevices_) {
+                if (dev.kind == kind && isEligible(dev)) {
+                    ports_[0].assignedDeviceId = dev.runtimeId;
+                    break;
+                }
             }
+            if (ports_[0].assignedDeviceId) break;
         }
     }
 }

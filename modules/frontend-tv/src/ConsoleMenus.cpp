@@ -1,3 +1,4 @@
+#include "retroblast/adapters/ConsoleGroups.hpp"
 #include "retroblast/frontend/TvFrontendApp.hpp"
 #include "retroblast/frontend/BitmapFont.hpp"
 #include "retroblast/frontend/MenuListLayout.hpp"
@@ -32,10 +33,11 @@ void TvFrontendApp::handleConsoleMenuInput(const platform::PlatformUiEvent& ev) 
     if (ev.command == UiCommand::Down) consoleMenuIndex_ = (consoleMenuIndex_ + 1) % count;
     if (ev.command != UiCommand::Select) return;
     if (consoleMenuIndex_ == 3) {
+        emulatorSettingsIndex_ = 0;
         pushScreen(TvScreen::EmulatorSettings);
         return;
     }
-    if (!registry_.defaultCoreForConsole(selectedConsole_)) {
+    if (!selectedCore()) {
         statusBanner_ = "CORE NOT INSTALLED FOR THIS CONSOLE"; return;
     }
     switch (consoleMenuIndex_) {
@@ -50,8 +52,8 @@ void TvFrontendApp::handleConsoleMenuInput(const platform::PlatformUiEvent& ev) 
 }
 
 void TvFrontendApp::renderConsoleMenu(kit2d::Graphics& g, int w, int h) {
-    BitmapFont::drawText(g, adapters::consoleDisplayName(selectedConsole_), 64, 42, 241, 245, 249);
-    const auto* core = registry_.defaultCoreForConsole(selectedConsole_);
+    BitmapFont::drawText(g, adapters::consoleMenuName(selectedConsole_), 64, 42, 241, 245, 249);
+    const auto* core = selectedCore();
     BitmapFont::drawText(g, core ? "CORE: " + core->displayName : "CORE NOT INSTALLED", 64, 90, 148, 163, 184);
     const auto layout = MenuListLayout::forHeight(h);
     for (int i = 0; i < static_cast<int>(std::size(kConsoleMenu)); ++i) {
@@ -63,24 +65,51 @@ void TvFrontendApp::renderConsoleMenu(kit2d::Graphics& g, int w, int h) {
 void TvFrontendApp::handleEmulatorSettingsInput(const platform::PlatformUiEvent& ev) {
     using platform::UiCommand;
     if (ev.command == UiCommand::Back) { popScreen(); return; }
-    if (ev.command != UiCommand::Left && ev.command != UiCommand::Right && ev.command != UiCommand::Menu) return;
+    const bool ps1 = selectedConsole_ == adapters::ConsoleId::PlayStation;
+    if (ps1 && (ev.command == UiCommand::Up || ev.command == UiCommand::Down)) { emulatorSettingsIndex_ = 1 - emulatorSettingsIndex_; return; }
+    if (ev.command != UiCommand::Left && ev.command != UiCommand::Right && ev.command != UiCommand::Menu && ev.command != UiCommand::Select) return;
     auto updated = *emulatorSettings_;
+    if (ps1 && emulatorSettingsIndex_ == 1) {
+        const std::string choices[] {"auto", "mednafen_psx", "pcsx_rearmed"};
+        int index = 0;
+        for (int i = 0; i < 3; ++i) if (updated.ps1Core() == choices[i]) index = i;
+        index = ev.command == UiCommand::Menu ? 0 : (index + (ev.command == UiCommand::Left ? 2 : 1)) % 3;
+        updated.setPs1Core(choices[index]);
+        std::string error;
+        if (!updated.save(&error)) { statusBanner_ = error; return; }
+        *emulatorSettings_ = std::move(updated);
+        statusBanner_ = "PS1 CORE PREFERENCE SAVED";
+        return;
+    }
+    if (ev.command == UiCommand::Select) return;
     const int value = ev.command == UiCommand::Menu ? storage::EmulatorSettings::kDefaultSaveLimit :
         updated.saveLimit(selectedConsole_) + (ev.command == UiCommand::Left ? -1 : 1);
     updated.setSaveLimit(selectedConsole_, value);
+    if (adapters::isGameBoyFamily(selectedConsole_))
+        for (const auto console : adapters::kGameBoyConsoles) updated.setSaveLimit(console, value);
     std::string error;
     if (!updated.save(&error)) { statusBanner_ = "SETTINGS SAVE FAILED: " + error; return; }
     *emulatorSettings_ = std::move(updated);
-    if (!saveManager_->pruneConsoleSaveStates(selectedConsole_, emulatorSettings_->saveLimit(selectedConsole_), &error)) {
-        statusBanner_ = error;
-    } else statusBanner_ = "SAVE HISTORY LIMIT SAVED FOR " + std::string(adapters::consoleDisplayName(selectedConsole_));
+    const auto consoles = adapters::isGameBoyFamily(selectedConsole_)
+        ? std::vector<adapters::ConsoleId>(adapters::kGameBoyConsoles.begin(), adapters::kGameBoyConsoles.end())
+        : std::vector<adapters::ConsoleId>{selectedConsole_};
+    for (const auto console : consoles) {
+        if (!saveManager_->pruneConsoleSaveStates(console, emulatorSettings_->saveLimit(console), &error)) {
+            statusBanner_ = error; return;
+        }
+    }
+    statusBanner_ = "SAVE HISTORY LIMIT SAVED FOR " + std::string(adapters::consoleMenuName(selectedConsole_));
 }
 
 void TvFrontendApp::renderEmulatorSettings(kit2d::Graphics& g, int w, int h) {
-    BitmapFont::drawText(g, std::string(adapters::consoleDisplayName(selectedConsole_)) + " / SETTINGS", 64, 42, 241, 245, 249);
-    menuRow(g, w, 144, "SAVE HISTORY LIMIT (PER GAME)", std::to_string(emulatorSettings_->saveLimit(selectedConsole_)), true);
-    BitmapFont::drawText(g, "DEFAULT: 20. OLDEST SAVES ROTATE OUT.", 64, 218, 148, 163, 184);
-    BitmapFont::drawText(g, "SAVE AND LOAD CREATE NEW HISTORY ENTRIES.", 64, 252, 148, 163, 184);
+    BitmapFont::drawText(g, std::string(adapters::consoleMenuName(selectedConsole_)) + " / SETTINGS", 64, 42, 241, 245, 249);
+    menuRow(g, w, 144, "SAVE HISTORY LIMIT (PER GAME)", std::to_string(emulatorSettings_->saveLimit(selectedConsole_)), emulatorSettingsIndex_ == 0);
+    if (selectedConsole_ == adapters::ConsoleId::PlayStation) {
+        const auto& preference = emulatorSettings_->ps1Core();
+        const std::string name = preference == "auto" ? "AUTO" : preference == "mednafen_psx" ? "BEETLE PSX" : "PCSX-REARMED";
+        menuRow(g, w, 218, "PS1 CORE", name, emulatorSettingsIndex_ == 1);
+        BitmapFont::drawParagraph(g, "AUTO: BEETLE WITH LOCAL BIOS; PCSX FOR HLE OR LOWER-END ANDROID. SAVE STATES REQUIRE THEIR ORIGINAL CORE.", 64, 300, w - 128, 3, 148, 163, 184);
+    } else BitmapFont::drawText(g, "DEFAULT: 20. OLDEST SAVES ROTATE OUT.", 64, 218, 148, 163, 184);
     BitmapFont::drawText(g, "LEFT/RIGHT: LIMIT  MENU: RESET  BACK: RETURN", 64, h - 82, 148, 163, 184);
 }
 
@@ -105,58 +134,32 @@ void TvFrontendApp::dispatchControllerEvent(const input::WizardCaptureEvent& eve
         }
     } else if (currentScreen_ == TvScreen::ControlsWizard) {
         if (event.sourceDeviceId != mappingWizard_.targetDevice().runtimeId) return;
-        if (mappingWizard_.state() == input::WizardState::Review && event.pressed &&
-            event.control.kind == input::PhysicalControlKind::Button) {
-            const auto select = mappingWizard_.workingProfile().bindingFor(adapters::ActionId::Select);
-            const auto* navigation = navigationFor(mappingWizard_.targetDevice());
-            const auto ok = navigation ? navigation->ok : input::PhysicalButton::South;
-            if (event.control.button == ok || (select && event.control == *select)) {
-                mappingReviewHandled_ = true;
-                confirmControlsMapping();
-                return;
-            }
-        }
         mappingWizard_.handleEvent(event);
+        finishControlsMappingIfReady();
     }
 }
 
-bool TvFrontendApp::loadSelectedCore(const adapters::CoreDescriptor& core) {
-    if (activeCoreId_ == core.coreId && emulationHost_.state() != host::HostState::Idle) return true;
-    const auto* adapter = registry_.findAdapter(core.console);
-    if (!adapter) return false;
-    std::string err;
-    std::unique_ptr<host::CoreBackend> backend;
-#if defined(RETROBLAST_HAS_STATIC_FCEUMM)
-    if (core.coreId == "fceumm") backend = host::StaticCoreBackend::createStaticFceumm(&err);
+const adapters::CoreDescriptor* TvFrontendApp::selectedCore() const {
+    if (selectedConsole_ != adapters::ConsoleId::PlayStation) return registry_.defaultCoreForConsole(selectedConsole_);
+    const auto& preference = emulatorSettings_->ps1Core();
+    if (preference != "auto") return registry_.findCore(preference);
+    bool bios = false;
+    std::error_code ec;
+    for (const auto* name : {"scph5500.bin", "scph5501.bin", "scph5502.bin"})
+        if (std::filesystem::file_size(storageLayout_.biosDir() / name, ec) == 512 * 1024 && !ec) bios = true;
+    bool fastDevice = true;
+#ifdef __ANDROID__
+    fastDevice = kit2d::systemMemoryMB() >= 4096 && kit2d::logicalCpuCount() >= 6;
 #endif
-    if (!backend) backend = host::DynamicLibraryCoreBackend::load(
-        platform::resolveBundledCorePath(core, core.console == adapters::ConsoleId::Nes ? options_.corePathOverride : std::filesystem::path{}).string(), &err);
-    if (!backend && options_.headlessFrames > 0 && core.console == adapters::ConsoleId::Nes) backend = host::MockNesCore::create();
-    if (!backend) { statusBanner_ = "CORE LOAD FAILED: " + err; return false; }
-    savedCoreOptions_.clear();
-    aspectMode_ = 0;
-    integerScaling_ = linearFiltering_ = false;
-    std::string text;
-    if (storage::readFileText(storageLayout_.profilesDir() / ("video_" + core.coreId + ".rbcfg"), text)) {
-        std::istringstream in(text);
-        std::string key, value;
-        while (in >> std::quoted(key) >> std::quoted(value)) {
-            if (key == "_frontend.aspect") aspectMode_ = value == "1" ? 1 : (value == "2" ? 2 : 0);
-            else if (key == "_frontend.integer") integerScaling_ = value == "1";
-            else if (key == "_frontend.linear") linearFiltering_ = value == "1";
-            else savedCoreOptions_.push_back({ key, value });
-        }
-    }
-    host::HostConfig config;
-    config.fileSystem = &fileSystem_;
-    config.systemDirectory = storageLayout_.biosDir().string();
-    config.saveDirectory = storageLayout_.batterySavesDir(core.console).string();
-    config.optionOverrides = savedCoreOptions_;
-    if (!emulationHost_.loadCore(std::move(backend), *adapter, core, config, &err)) {
-        statusBanner_ = "CORE INIT FAILED: " + err; return false;
-    }
-    activeCoreId_ = core.coreId;
-    platform_.setVideoFiltering(linearFiltering_);
+    return registry_.findCore(bios && fastDevice ? "mednafen_psx" : "pcsx_rearmed");
+}
+
+bool TvFrontendApp::loadSelectedCore(const adapters::CoreDescriptor& core) {
+    if (isLoading()) return false;
+    if (activeCoreId_ == core.coreId && emulationHost_.state() != host::HostState::Idle) return true;
+    const auto result = openCoreForLaunch(core, false);
+    if (!result.error.empty()) { statusBanner_ = result.error; return false; }
+    applyCoreLoad(result);
     return true;
 }
 
@@ -174,7 +177,7 @@ std::vector<host::CoreOptionInfo> TvFrontendApp::videoOptions() const {
 }
 
 void TvFrontendApp::openVideoSettings() {
-    const auto* core = registry_.defaultCoreForConsole(selectedConsole_);
+    const auto* core = selectedCore();
     if (!core || !loadSelectedCore(*core)) return;
     videoSettingsIndex_ = 0;
     pushScreen(TvScreen::VideoSettings);
@@ -189,9 +192,12 @@ void TvFrontendApp::saveVideoSettings() {
         out << std::quoted(option.key) << ' ' << std::quoted(option.currentValue) << '\n';
     }
     std::string err;
-    if (!storage::writeTextAtomic(storageLayout_.profilesDir() / ("video_" + activeCoreId_ + ".rbcfg"), out.str(), &err)) {
-        statusBanner_ = "VIDEO SETTINGS SAVE FAILED: " + err;
-    }
+    const std::vector<std::string> cores = adapters::isGameBoyFamily(selectedConsole_)
+        ? std::vector<std::string>{"mgba", "mgba-gb", "mgba-gbc"} : std::vector<std::string>{activeCoreId_};
+    for (const auto& core : cores)
+        if (!storage::writeTextAtomic(storageLayout_.profilesDir() / ("video_" + core + ".rbcfg"), out.str(), &err)) {
+            statusBanner_ = "VIDEO SETTINGS SAVE FAILED: " + err; return;
+        }
 }
 
 void TvFrontendApp::handleVideoSettingsInput(const platform::PlatformUiEvent& ev) {

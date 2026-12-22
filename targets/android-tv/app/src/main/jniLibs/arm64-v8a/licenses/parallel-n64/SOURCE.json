@@ -1,7 +1,0 @@
-{
-  "id": "parallel-n64",
-  "repository": "https://github.com/libretro/parallel-n64.git",
-  "revision": "df52ac47ba39cc9708ce493cd046950d8a51c886",
-  "library": "parallel_n64_libretro",
-  "license": "GPL-2.0-or-later"
-}

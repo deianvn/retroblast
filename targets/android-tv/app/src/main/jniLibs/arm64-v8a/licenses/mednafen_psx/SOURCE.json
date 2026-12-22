@@ -1,0 +1,7 @@
+{
+  "id": "mednafen_psx",
+  "repository": "https://github.com/libretro/beetle-psx-libretro.git",
+  "revision": "5c56f69e7096a232d9f78eea4bade40f330c72b0",
+  "library": "mednafen_psx_libretro",
+  "license": "GPL-2.0-or-later"
+}

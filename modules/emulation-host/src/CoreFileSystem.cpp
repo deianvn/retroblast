@@ -1,6 +1,8 @@
 #include "retroblast/host/CoreFileSystem.hpp"
 #include <algorithm>
 #include <cstdio>
+#include <array>
+#include <cstring>
 #include <limits>
 #ifdef _WIN32
 #include <io.h>
@@ -14,6 +16,10 @@ struct retro_vfs_file_handle {
     std::string path;
     FILE* local = nullptr;
     std::unique_ptr<kitfs::InputStream> remote;
+    std::array<unsigned char, 128 * 1024> buffer {};
+    uint64_t position = 0;
+    uint64_t bufferStart = 0;
+    std::size_t buffered = 0;
     ~retro_vfs_file_handle() { if (local) std::fclose(local); }
 };
 struct retro_vfs_dir_handle {
@@ -27,7 +33,8 @@ CoreFileSystem* CoreFileSystem::active_ = nullptr;
 namespace {
 constexpr std::string_view prefix = "/__retroblast_vfs__";
 bool virtualPath(const char* path) {
-    return path && (std::string_view(path).starts_with(std::string(prefix) + "/") || path == prefix);
+    return path && (std::string_view(path).find("://") != std::string_view::npos ||
+        std::string_view(path).starts_with(std::string(prefix) + "/") || path == prefix);
 }
 const char* pathOf(retro_vfs_file_handle* f) { return f ? f->path.c_str() : nullptr; }
 retro_vfs_file_handle* open(const char* path, unsigned mode, unsigned) {
@@ -39,7 +46,7 @@ retro_vfs_file_handle* open(const char* path, unsigned mode, unsigned) {
         auto resource = CoreFileSystem::resolve(path);
         if (!resource) return nullptr;
         auto stream = resource->openRead();
-        if (!stream || !(*stream)->canSeek() || !(*stream)->size()) return nullptr;
+        if (!stream || !(*stream)->canSeek() || !(*stream)->size() || *(*stream)->size() > INT64_MAX) return nullptr;
         handle->remote = std::move(*stream);
     } else {
         const bool write = mode & RETRO_VFS_FILE_ACCESS_WRITE;
@@ -57,7 +64,7 @@ int close(retro_vfs_file_handle* f) {
     delete f;
     return status;
 }
-int64_t tell(retro_vfs_file_handle* f) { return !f ? -1 : f->local ? ftello(f->local) : static_cast<int64_t>(f->remote->tell()); }
+int64_t tell(retro_vfs_file_handle* f) { return !f ? -1 : f->local ? ftello(f->local) : static_cast<int64_t>(f->position); }
 int64_t size(retro_vfs_file_handle* f) {
     if (!f) return -1;
     if (f->remote) return static_cast<int64_t>(*f->remote->size());
@@ -72,17 +79,46 @@ int64_t seek(retro_vfs_file_handle* f, int64_t offset, int origin) {
     if (f->local) return fseeko(f->local, offset, origin == 0 ? SEEK_SET : origin == 1 ? SEEK_CUR : SEEK_END) ? -1 : tell(f);
     const int64_t base = origin == 0 ? 0 : origin == 1 ? tell(f) : size(f);
     if (base < 0 || (offset >= 0 ? offset > INT64_MAX - base : offset < -base)) return -1;
-    auto result = f->remote->seek(static_cast<uint64_t>(base + offset));
-    return result ? static_cast<int64_t>(*result) : -1;
+    // Keep a logical cursor: seeking within read-ahead must not move the
+    // underlying stream and discard useful sectors.
+    f->position = static_cast<uint64_t>(base + offset);
+    return static_cast<int64_t>(f->position);
 }
 int64_t read(retro_vfs_file_handle* f, void* data, uint64_t count) {
-    if (!f || count > std::numeric_limits<std::size_t>::max() || count > INT64_MAX) return -1;
+    if (!f || (count && !data) || count > std::numeric_limits<std::size_t>::max() || count > INT64_MAX) return -1;
     if (f->local) {
         const auto n = std::fread(data, 1, static_cast<std::size_t>(count), f->local);
         return std::ferror(f->local) ? -1 : static_cast<int64_t>(n);
     }
-    auto n = f->remote->read(data, static_cast<std::size_t>(count));
-    return n ? static_cast<int64_t>(*n) : -1;
+    if (count && !data) return -1;
+    uint64_t done = 0;
+    const auto length = static_cast<uint64_t>(size(f));
+    while (done < count && f->position < length) {
+        if (f->position < f->bufferStart || f->position - f->bufferStart >= f->buffered) {
+            auto result = f->remote->seek(f->position);
+            if (!result || *result != f->position) return done ? static_cast<int64_t>(done) : -1;
+            f->bufferStart = f->position;
+            f->buffered = 0;
+            const auto wanted = static_cast<std::size_t>(std::min<uint64_t>(f->buffer.size(), length - f->position));
+            // Network streams may legally return short reads before EOF.
+            while (f->buffered < wanted) {
+                auto n = f->remote->read(f->buffer.data() + f->buffered, wanted - f->buffered);
+                if (!n) {
+                    if (!f->buffered) return done ? static_cast<int64_t>(done) : -1;
+                    break; // Deliver bytes already received; retry on the next fill.
+                }
+                if (*n == 0) break;
+                f->buffered += *n;
+            }
+            if (!f->buffered) break;
+        }
+        const auto offset = static_cast<std::size_t>(f->position - f->bufferStart);
+        const auto n = static_cast<std::size_t>(std::min<uint64_t>(count - done, f->buffered - offset));
+        std::memcpy(static_cast<unsigned char*>(data) + done, f->buffer.data() + offset, n);
+        f->position += n;
+        done += n;
+    }
+    return static_cast<int64_t>(done);
 }
 int64_t write(retro_vfs_file_handle* f, const void* data, uint64_t count) {
     if (!f || !f->local || count > std::numeric_limits<std::size_t>::max() || count > INT64_MAX) return -1;
@@ -168,10 +204,19 @@ CoreFileSystem::~CoreFileSystem() { if (active_ == this) active_ = nullptr; }
 retro_vfs_interface* CoreFileSystem::interface() noexcept { return &vfs; }
 std::string CoreFileSystem::mount(const kitfs::Resource& resource) {
     root_ = resource.uri().withPath("/");
-    return std::string(prefix) + resource.uri().path();
+    return resource.uriString();
 }
 std::optional<kitfs::Resource> CoreFileSystem::resolve(const char* path) {
-    if (!virtualPath(path) || !active_ || !active_->fileSystem_ || !active_->root_.isValid()) return {};
-    return active_->fileSystem_->resource(active_->root_.withPath(std::string_view(path).substr(prefix.size())));
+    if (!virtualPath(path) || !active_ || !active_->fileSystem_) return {};
+    const std::string_view value(path);
+    if (value.find("://") != std::string_view::npos) {
+        // Core path helpers can append decoded companion filenames to an
+        // encoded URI. Uri::parse normalizes dot segments and decodes once.
+        auto uri = kitfs::Uri::parse(value);
+        if (!uri) return {};
+        return active_->fileSystem_->resource(*uri);
+    }
+    if (!active_->root_.isValid()) return {};
+    return active_->fileSystem_->resource(active_->root_.withPath(value.substr(prefix.size())));
 }
 }

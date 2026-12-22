@@ -1,0 +1,18 @@
+[
+  {
+    "project": "freetype",
+    "licenseSource": "https://raw.githubusercontent.com/freetype/freetype/VER-2-13-2/docs/FTL.TXT"
+  },
+  {
+    "project": "harfbuzz",
+    "licenseSource": "https://raw.githubusercontent.com/harfbuzz/harfbuzz/8.5.0/COPYING"
+  },
+  {
+    "project": "plutosvg",
+    "licenseSource": "https://raw.githubusercontent.com/sammycage/plutosvg/v0.0.6/LICENSE"
+  },
+  {
+    "project": "plutovg",
+    "licenseSource": "https://raw.githubusercontent.com/sammycage/plutovg/v0.0.12/LICENSE"
+  }
+]

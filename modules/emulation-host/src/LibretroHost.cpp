@@ -1,5 +1,6 @@
 #include "retroblast/host/LibretroHost.hpp"
 #include "retroblast/host/CoreFileSystem.hpp"
+#include "HardwareVideo.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -50,6 +51,13 @@ bool LibretroHost::loadCore(
         }
         return false;
     }
+    for (const auto& option : config.optionOverrides) {
+        if (coreDescriptor.coreId == "mupen64plus_next" &&
+            option.key == "mupen64plus-ThreadedRenderer" && option.value != "False") {
+            if (errorOut) *errorOut = "Next's extra renderer thread is unsupported; use the emulation-thread renderer.";
+            return false;
+        }
+    }
 
     {
         std::lock_guard<std::mutex> activeLock(gActiveHostMutex);
@@ -69,6 +77,8 @@ bool LibretroHost::loadCore(
     config_ = config;
     fileSystemBridge_ = std::make_unique<CoreFileSystem>(config.fileSystem);
     vfsNegotiated_ = false;
+    diskControl_ = {};
+    controllerTypes_.clear();
     audioBuffer_.resetCapacity(config_.audioRingCapacityFrames);
     videoBuffer_.clear();
     coreOptions_.clear();
@@ -123,6 +133,44 @@ std::optional<std::string> LibretroHost::resourcePath(const kitfs::Resource& res
     return fileSystemBridge_->mount(resource);
 }
 
+unsigned LibretroHost::preferredControllerDevice(unsigned port, unsigned fallback) const {
+    std::lock_guard lock(coreMutex_);
+    if (coreDescriptor_.console == adapters::ConsoleId::PlayStation && port < controllerTypes_.size()) {
+        for (const auto& [name, id] : controllerTypes_[port]) {
+            std::string lower = name;
+            std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char ch) { return std::tolower(ch); });
+            if (lower.find("dualshock") != std::string::npos) return id;
+        }
+    }
+    return fallback;
+}
+unsigned LibretroHost::discCount() const {
+    std::lock_guard lock(coreMutex_);
+    return backend_ && diskControl_.get_num_images ? diskControl_.get_num_images() : 0;
+}
+unsigned LibretroHost::currentDisc() const {
+    std::lock_guard lock(coreMutex_);
+    return backend_ && diskControl_.get_image_index ? diskControl_.get_image_index() : 0;
+}
+std::string LibretroHost::discLabel(unsigned index) const {
+    std::lock_guard lock(coreMutex_);
+    char label[1024] {};
+    if (backend_ && diskControl_.get_image_label && diskControl_.get_image_label(index, label, sizeof(label)) && label[0]) return label;
+    return "DISC " + std::to_string(index + 1);
+}
+bool LibretroHost::selectDisc(unsigned index) {
+    std::lock_guard lock(coreMutex_);
+    if (state_ != HostState::GameLoadedPaused || index >= discCount() || !diskControl_.set_eject_state || !diskControl_.set_image_index) return false;
+    const auto previous = currentDisc();
+    if (!diskControl_.set_eject_state(true)) return false;
+    if (!diskControl_.set_image_index(index)) {
+        diskControl_.set_image_index(previous);
+        diskControl_.set_eject_state(false);
+        return false;
+    }
+    return diskControl_.set_eject_state(false);
+}
+
 bool LibretroHost::requiresContentFile(const std::string& filename) const {
     std::lock_guard<std::recursive_mutex> lock(coreMutex_);
     auto ext = std::filesystem::path(filename).extension().string();
@@ -148,8 +196,7 @@ bool LibretroHost::loadRom(
     }
 
     if (state_.load() == HostState::GameLoadedPaused || state_.load() == HostState::Running) {
-        backend_->api().retro_unload_game();
-        state_.store(HostState::CoreLoaded);
+        unloadGameLocked();
     }
 
     if (romPath.empty() && romBytes.empty()) {
@@ -198,16 +245,25 @@ bool LibretroHost::loadRom(
     audioBuffer_.clear();
     emulatedFrames_.store(0);
     shutdownRequested_.store(false);
+    hardwareError_.clear();
 
     if (!backend_->api().retro_load_game(&gameInfo)) {
+        hardware_.reset();
         if (errorOut) {
-            *errorOut = "Core rejected ROM: " + romPath;
+            *errorOut = hardwareError_.empty() ? "Core rejected ROM: " + romPath : hardwareError_;
         }
         return false;
     }
 
     std::memset(&avInfo_, 0, sizeof(avInfo_));
     backend_->api().retro_get_system_av_info(&avInfo_);
+    if (!initializeHardware(errorOut)) {
+        auto binding = bindHardware();
+        backend_->api().retro_unload_game();
+        binding.reset();
+        hardware_.reset();
+        return false;
+    }
 
     const unsigned region = backend_->api().retro_get_region();
     timingInfo_.detectedRegion = (region == RETRO_REGION_PAL) ? adapters::Region::Pal : adapters::Region::Ntsc;
@@ -237,10 +293,7 @@ void LibretroHost::unloadRom() {
     if (!backend_) {
         return;
     }
-    if (state_.load() == HostState::GameLoadedPaused || state_.load() == HostState::Running) {
-        backend_->api().retro_unload_game();
-        state_.store(HostState::CoreLoaded);
-    }
+    unloadGameLocked();
     activeCheatGroups_.clear();
     loadedRomBuffer_.clear();
     hasGameInfoExt_ = false;
@@ -260,6 +313,8 @@ void LibretroHost::unloadCore() {
     }
     fileSystemBridge_.reset();
     vfsNegotiated_ = false;
+    diskControl_ = {};
+    controllerTypes_.clear();
     adapter_ = nullptr;
     state_.store(HostState::Idle);
 
@@ -339,6 +394,8 @@ bool LibretroHost::stepSingleFrame() {
     if (!backend_ || (state_.load() != HostState::GameLoadedPaused && state_.load() != HostState::Running)) {
         return false;
     }
+    auto binding = bindHardware();
+    if (hardware_ && !binding) return false;
     backend_->api().retro_run();
     emulatedFrames_.fetch_add(1);
     return true;
@@ -349,6 +406,8 @@ bool LibretroHost::reset() {
     if (!backend_ || (state_.load() != HostState::GameLoadedPaused && state_.load() != HostState::Running)) {
         return false;
     }
+    auto binding = bindHardware();
+    if (hardware_ && !binding) return false;
     backend_->api().retro_reset();
     // Automatically reapply active cheats after restart.
     applyStoredCheatsLocked(nullptr);
@@ -395,6 +454,11 @@ std::vector<std::uint8_t> LibretroHost::serializeState(std::string* errorOut) {
         return {};
     }
 
+    auto binding = bindHardware();
+    if (hardware_ && !binding) {
+        if (errorOut) *errorOut = hardwareError_;
+        return {};
+    }
     const std::size_t size = backend_->api().retro_serialize_size();
     if (size == 0) {
         if (errorOut) {
@@ -425,6 +489,11 @@ bool LibretroHost::unserializeState(const std::vector<std::uint8_t>& state, std:
         if (errorOut) {
             *errorOut = "Save state buffer is empty.";
         }
+        return false;
+    }
+    auto binding = bindHardware();
+    if (hardware_ && !binding) {
+        if (errorOut) *errorOut = hardwareError_;
         return false;
     }
     if (!backend_->api().retro_unserialize(state.data(), state.size())) {
@@ -479,6 +548,10 @@ std::vector<CoreOptionInfo> LibretroHost::coreOptionDefinitions() const {
 
 void LibretroHost::setCoreOption(const std::string& key, const std::string& value) {
     std::lock_guard<std::recursive_mutex> lock(coreMutex_);
+    if (coreDescriptor_.coreId == "mupen64plus_next" && key == "mupen64plus-ThreadedRenderer" && value != "False") {
+        emitLog(RETRO_LOG_ERROR, "Next's extra renderer thread is unavailable with the offscreen context");
+        return;
+    }
     coreOptions_[key] = value;
     optionsDirty_ = true;
 }
@@ -497,6 +570,11 @@ HostState LibretroHost::state() const noexcept {
 CoreTimingInfo LibretroHost::timingInfo() const {
     std::lock_guard<std::recursive_mutex> lock(coreMutex_);
     return timingInfo_;
+}
+
+std::string LibretroHost::coreVersion() const {
+    std::lock_guard<std::recursive_mutex> lock(coreMutex_);
+    return backend_ && systemInfo_.library_version ? systemInfo_.library_version : "";
 }
 
 bool LibretroHost::isShutdownRequested() const noexcept {
@@ -525,7 +603,10 @@ void LibretroHost::executionThreadLoop() {
             std::lock_guard<std::recursive_mutex> coreLock(coreMutex_);
             if (backend_ && state_.load() == HostState::Running) {
                 targetFps = timingInfo_.fps > 1.0 ? timingInfo_.fps : 60.0;
+                auto binding = bindHardware();
+                if (hardware_ && !binding) return;
                 backend_->api().retro_run();
+                if (shutdownRequested_.load()) return;
                 emulatedFrames_.fetch_add(1);
             } else {
                 continue;
@@ -562,7 +643,18 @@ bool LibretroHost::environmentThunk(unsigned cmd, void* data) {
         std::lock_guard<std::mutex> lock(gActiveHostMutex);
         host = gActiveHost;
     }
+
     return host ? host->handleEnvironment(cmd, data) : false;
+}
+
+std::uintptr_t LibretroHost::hardwareFramebufferThunk() {
+    std::lock_guard<std::mutex> lock(gActiveHostMutex);
+    return gActiveHost && gActiveHost->hardware_ ? gActiveHost->hardware_->context.framebuffer() : 0;
+}
+
+retro_proc_address_t LibretroHost::hardwareProcThunk(const char* name) {
+    std::lock_guard<std::mutex> lock(gActiveHostMutex);
+    return gActiveHost && gActiveHost->hardware_ ? gActiveHost->hardware_->context.getProcAddress(name) : nullptr;
 }
 
 void LibretroHost::videoRefreshThunk(
@@ -645,6 +737,17 @@ void LibretroHost::logPrintfThunk(enum retro_log_level level, const char* fmt, .
 
 bool LibretroHost::handleEnvironment(unsigned cmd, void* data) {
     switch (cmd) {
+    case RETRO_ENVIRONMENT_SET_HW_RENDER:
+        return configureHardware(static_cast<retro_hw_render_callback*>(data));
+    case RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER:
+        if (!data) return false;
+        *static_cast<retro_hw_context_type*>(data) =
+#if defined(__APPLE__) && !defined(__ENVIRONMENT_TV_OS_VERSION_MIN_REQUIRED__) && !defined(__ENVIRONMENT_IPHONE_OS_VERSION_MIN_REQUIRED__)
+            RETRO_HW_CONTEXT_OPENGL_CORE;
+#else
+            RETRO_HW_CONTEXT_OPENGLES3;
+#endif
+        return KIT2D_HAS_OFFSCREEN_GL;
     case RETRO_ENVIRONMENT_SET_PIXEL_FORMAT: {
         if (!data) {
             return false;
@@ -835,6 +938,7 @@ bool LibretroHost::handleEnvironment(unsigned cmd, void* data) {
             return false;
         }
         const auto* geom = static_cast<const retro_game_geometry*>(data);
+        if (!resizeHardware(geom->base_width, geom->base_height)) return false;
         avInfo_.geometry = *geom;
         timingInfo_.baseWidth = geom->base_width > 0 ? geom->base_width : timingInfo_.baseWidth;
         timingInfo_.baseHeight = geom->base_height > 0 ? geom->base_height : timingInfo_.baseHeight;
@@ -847,7 +951,9 @@ bool LibretroHost::handleEnvironment(unsigned cmd, void* data) {
         if (!data) {
             return false;
         }
-        avInfo_ = *static_cast<const retro_system_av_info*>(data);
+        const auto* updated = static_cast<const retro_system_av_info*>(data);
+        if (!resizeHardware(updated->geometry.max_width, updated->geometry.max_height)) return false;
+        avInfo_ = *updated;
         if (avInfo_.timing.fps > 1.0) {
             timingInfo_.fps = avInfo_.timing.fps;
         }
@@ -878,7 +984,38 @@ bool LibretroHost::handleEnvironment(unsigned cmd, void* data) {
         vfsNegotiated_ = true;
         return true;
     }
-    case RETRO_ENVIRONMENT_SET_CONTROLLER_INFO:
+    case RETRO_ENVIRONMENT_GET_DISK_CONTROL_INTERFACE_VERSION:
+        if (!data) return false;
+        *static_cast<unsigned*>(data) = 1;
+        return true;
+    case RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE: {
+        if (!data) return false;
+        const auto& d = *static_cast<retro_disk_control_callback*>(data);
+        diskControl_ = {};
+        diskControl_.set_eject_state = d.set_eject_state;
+        diskControl_.get_eject_state = d.get_eject_state;
+        diskControl_.get_image_index = d.get_image_index;
+        diskControl_.set_image_index = d.set_image_index;
+        diskControl_.get_num_images = d.get_num_images;
+        diskControl_.replace_image_index = d.replace_image_index;
+        diskControl_.add_image_index = d.add_image_index;
+        return true;
+    }
+    case RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE:
+        if (!data) return false;
+        diskControl_ = *static_cast<retro_disk_control_ext_callback*>(data);
+        return true;
+    case RETRO_ENVIRONMENT_SET_CONTROLLER_INFO: {
+        controllerTypes_.clear();
+        const auto* ports = static_cast<const retro_controller_info*>(data);
+        if (!ports) return true;
+        for (unsigned port = 0; port < 16 && ports[port].types; ++port) {
+            auto& types = controllerTypes_.emplace_back();
+            for (unsigned i = 0; i < ports[port].num_types; ++i)
+                types.emplace_back(ports[port].types[i].desc ? ports[port].types[i].desc : "", ports[port].types[i].id);
+        }
+        return true;
+    }
     case RETRO_ENVIRONMENT_SET_MEMORY_MAPS:
     case RETRO_ENVIRONMENT_SET_ROTATION:
     case RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME:
@@ -897,6 +1034,10 @@ void LibretroHost::handleVideoRefresh(
     unsigned height,
     std::size_t pitch
 ) {
+    if (data == RETRO_HW_FRAME_BUFFER_VALID) {
+        captureHardwareFrame(width, height);
+        return;
+    }
     videoBuffer_.submitLibretroFrame(
         data,
         width,

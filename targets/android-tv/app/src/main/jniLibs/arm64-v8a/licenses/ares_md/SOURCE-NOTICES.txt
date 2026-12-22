@@ -1,0 +1,135 @@
+Upstream notices extracted verbatim from source comments.
+These supplement, and do not replace, the upstream license files.
+
+Files: thirdparty/qon/qoi2.h
+/*
+
+Copyright (c) 2025, Roger Sanders
+Revised QOI format, achieving higher compression with equivalent performance.
+
+Based on the "Quite OK Image" format for fast, lossless image compression
+Copyright (c) 2021, Dominic Szablewski - https://phoboslab.org
+
+SPDX-License-Identifier: MIT
+
+
+-- About
+
+QOI encodes and decodes images in a lossless format. Compared to stb_image and
+stb_image_write QOI offers 20x-50x faster encoding, 3x-4x faster decoding and
+20% better compression.
+
+QOI2 improves on the original QOI compression rates by optimising encoding for
+both most compressible and least compressible data.
+
+
+-- Format changes
+
+The original QOI bit encoding scheme is as follows:
+   QOI_OP_INDEX: 00 IIIIII = Color table entry I
+   QOI_OP_DIFF:  01 RRGGBB = Diff from previous pixel, -2 to 1
+   QOI_OP_LUMA:  10 GGGGGG RRRR BBBB = Diff from previous pixel, G -32 to 31, R and B diff to green diff -8 to 7
+   QOI_OP_RUN:   11 YYYYYY = Repeat previous pixel Y+1 times, up to 62.
+   QOI_OP_RGB:   11111110  RRRRRRRR GGGGGGGG BBBBBBBB = Literal RGB value
+   QOI_OP_RGBA:  11111111  RRRRRRRR GGGGGGGG BBBBBBBB AAAAAAAA = Literal RGBA value
+
+The improved QOI2 bit encoding scheme is as follows:
+   QOI2_OP_INDEX:  00 IIIIII = Color table entry I
+   QOI2_OP_DIFF:   01 RRGGBB = Diff from previous pixel, -2 to 1
+   QOI2_OP_LUMA:   10 GGGGGG RRRR BBBB = Diff from previous pixel, G -32 to 31, R and B diff to green diff -8 to 7
+   QOI2_OP_RUN:    110 YYYYY = Repeat previous pixel Y+1 times, up to 32.
+   QOI2_OP_RUN_EX: 111 YYYYY = Repeat previous pixel (Y+2)*32 times, up to YYYYY=11011
+   QOI2_OP_RGB_EX: 111111 XX RRRRRRRR GGGGGGGG BBBBBBBB = X+1 literal RGB values
+   QOI2_OP_RGBA:   01101010  RRRRRRRR GGGGGGGG BBBBBBBB AAAAAAAA = Literal RGBA value
+
+*/
+
+Files: thirdparty/qon/qon.h
+/*
+
+Copyright (c) 2025, Roger Sanders
+
+SPDX-License-Identifier: MIT
+
+*/
+
+Files: thirdparty/sljit/docs/tutorial/sources/brainfuck.c
+/*
+ *    Brainfuck interpreter with SLJIT
+ *
+ *    Copyright 2015 Wen Xichang (wenxichang@163.com). All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without modification, are
+ * permitted provided that the following conditions are met:
+ *
+ *   1. Redistributions of source code must retain the above copyright notice, this list of
+ *      conditions and the following disclaimer.
+ *
+ *   2. Redistributions in binary form must reproduce the above copyright notice, this list
+ *      of conditions and the following disclaimer in the documentation and/or other materials
+ *      provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDER(S) AND CONTRIBUTORS ``AS IS'' AND ANY
+ * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+ * OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT
+ * SHALL THE COPYRIGHT HOLDER(S) OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+ * INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED
+ * TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR
+ * BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
+ * ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+
+Files: thirdparty/sljit/regex_src/regexJIT.c, thirdparty/sljit/regex_src/regexJIT.h, thirdparty/sljit/regex_src/regexMain.c, thirdparty/sljit/sljit_src/allocator_src/sljitExecAllocatorApple.c, thirdparty/sljit/sljit_src/allocator_src/sljitExecAllocatorCore.c, thirdparty/sljit/sljit_src/allocator_src/sljitExecAllocatorFreeBSD.c, thirdparty/sljit/sljit_src/allocator_src/sljitExecAllocatorPosix.c, thirdparty/sljit/sljit_src/allocator_src/sljitExecAllocatorWindows.c, thirdparty/sljit/sljit_src/allocator_src/sljitProtExecAllocatorNetBSD.c, thirdparty/sljit/sljit_src/allocator_src/sljitProtExecAllocatorPosix.c, thirdparty/sljit/sljit_src/allocator_src/sljitWXExecAllocatorPosix.c, thirdparty/sljit/sljit_src/allocator_src/sljitWXExecAllocatorWindows.c, thirdparty/sljit/sljit_src/sljitConfig.h, thirdparty/sljit/sljit_src/sljitConfigCPU.h, thirdparty/sljit/sljit_src/sljitConfigInternal.h, thirdparty/sljit/sljit_src/sljitLir.c, thirdparty/sljit/sljit_src/sljitLir.h, thirdparty/sljit/sljit_src/sljitNativeALPHA_64.c, thirdparty/sljit/sljit_src/sljitNativeARM_32.c, thirdparty/sljit/sljit_src/sljitNativeARM_64.c, thirdparty/sljit/sljit_src/sljitNativeARM_T2_32.c, thirdparty/sljit/sljit_src/sljitNativeLOONGARCH_64.c, thirdparty/sljit/sljit_src/sljitNativeMIPS_32.c, thirdparty/sljit/sljit_src/sljitNativeMIPS_64.c, thirdparty/sljit/sljit_src/sljitNativeMIPS_common.c, thirdparty/sljit/sljit_src/sljitNativePPC_32.c, thirdparty/sljit/sljit_src/sljitNativePPC_64.c, thirdparty/sljit/sljit_src/sljitNativePPC_common.c, thirdparty/sljit/sljit_src/sljitNativeRISCV_32.c, thirdparty/sljit/sljit_src/sljitNativeRISCV_64.c, thirdparty/sljit/sljit_src/sljitNativeRISCV_common.c, thirdparty/sljit/sljit_src/sljitNativeS390X.c, thirdparty/sljit/sljit_src/sljitNativeX86_32.c, thirdparty/sljit/sljit_src/sljitNativeX86_64.c, thirdparty/sljit/sljit_src/sljitNativeX86_common.c, thirdparty/sljit/sljit_src/sljitSerialize.c, thirdparty/sljit/sljit_src/sljitUtils.c, thirdparty/sljit/test_src/sljitConfigPost.h, thirdparty/sljit/test_src/sljitConfigPre.h, thirdparty/sljit/test_src/sljitTest.c, thirdparty/sljit/test_src/sljitTestBuffers.h, thirdparty/sljit/test_src/sljitTestCall.h, thirdparty/sljit/test_src/sljitTestFloat.h, thirdparty/sljit/test_src/sljitTestSerialize.h, thirdparty/sljit/test_src/sljitTestSimd.h
+/*
+ *    Stack-less Just-In-Time compiler
+ *
+ *    Copyright Zoltan Herczeg (hzmester@freemail.hu). All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without modification, are
+ * permitted provided that the following conditions are met:
+ *
+ *   1. Redistributions of source code must retain the above copyright notice, this list of
+ *      conditions and the following disclaimer.
+ *
+ *   2. Redistributions in binary form must reproduce the above copyright notice, this list
+ *      of conditions and the following disclaimer in the documentation and/or other materials
+ *      provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDER(S) AND CONTRIBUTORS ``AS IS'' AND ANY
+ * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+ * OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT
+ * SHALL THE COPYRIGHT HOLDER(S) OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+ * INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED
+ * TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR
+ * BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
+ * ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+
+Files: thirdparty/sljit/test_src/sljitMain.c
+/*
+ *    Stack-less Just-In-Time compiler
+ *
+ *    Copyright 2009-2010 Zoltan Herczeg (hzmester@freemail.hu). All rights reserved.
+ *
+ * Redistribution and use in source and binary forms, with or without modification, are
+ * permitted provided that the following conditions are met:
+ *
+ *   1. Redistributions of source code must retain the above copyright notice, this list of
+ *      conditions and the following disclaimer.
+ *
+ *   2. Redistributions in binary form must reproduce the above copyright notice, this list
+ *      of conditions and the following disclaimer in the documentation and/or other materials
+ *      provided with the distribution.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDER(S) AND CONTRIBUTORS ``AS IS'' AND ANY
+ * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES
+ * OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT
+ * SHALL THE COPYRIGHT HOLDER(S) OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT,
+ * INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED
+ * TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR
+ * BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+ * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN
+ * ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */

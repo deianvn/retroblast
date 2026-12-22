@@ -16,6 +16,8 @@ struct PreparedRom {
     std::vector<std::uint8_t> bytes;
     std::string archiveMember;
     std::filesystem::path playablePath;
+    std::string streamPath; // Preserve URI syntax independently of filesystem path normalization.
+    std::string corePath() const { return streamPath.empty() ? playablePath.string() : streamPath; }
     std::optional<kitfs::MaterializedFile> source;
     std::shared_ptr<RomExtractionDirectory> extraction;
     const std::filesystem::path& path() const noexcept { return playablePath; }

@@ -1,0 +1,7 @@
+{
+  "id": "supafaust",
+  "repository": "https://github.com/libretro/supafaust.git",
+  "revision": "642d1d1b6684aa7e306a02a89885f3f5456a5157",
+  "library": "mednafen_supafaust_libretro",
+  "license": "GPL-2.0-or-later"
+}

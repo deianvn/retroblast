@@ -12,7 +12,7 @@ elseif(RETROBLAST_BUILD_ADDITIONAL_CORES AND NOT CMAKE_CROSSCOMPILING AND UNIX)
             --build-dir "${CMAKE_CURRENT_BINARY_DIR}/cores"
             --output-dir "${CMAKE_CURRENT_BINARY_DIR}/cores"
         USES_TERMINAL VERBATIM)
-elseif(RETROBLAST_BUILD_ADDITIONAL_CORES)
+elseif(RETROBLAST_BUILD_ADDITIONAL_CORES AND NOT CMAKE_SYSTEM_NAME STREQUAL "tvOS")
     message(STATUS "Additional cores: supply RETROBLAST_PREBUILT_CORE_DIR (Android: scripts/build_cores.py --platform android)")
 endif()
 if(TARGET retroblast_additional_cores)

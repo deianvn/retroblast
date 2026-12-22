@@ -46,10 +46,12 @@ enum class PhysicalButton : std::uint16_t {
     DPadLeft,
     DPadRight,
     Misc1,
-    // Distinct HID buttons for unmapped joysticks and incomplete SDL mappings.
+    // Distinct HID buttons for unmapped joysticks and incomplete gamepad mappings.
     RawFirst,
     RawLast = RawFirst + 255,
     Touchpad, // PS4/PS5 physical touchpad click; independent of finger touch events.
+    KeyFirst,
+    KeyLast = KeyFirst + 511, // Physical scan codes, independent of keyboard layout.
     Count,
 };
 
@@ -90,6 +92,16 @@ struct PhysicalControl {
         c.kind = positive ? PhysicalControlKind::AxisPositive : PhysicalControlKind::AxisNegative;
         c.axis = ax;
         return c;
+    }
+
+    static PhysicalControl fromScancode(std::uint16_t scancode) noexcept {
+        return fromButton(static_cast<PhysicalButton>(static_cast<unsigned>(PhysicalButton::KeyFirst) + scancode));
+    }
+
+    std::optional<std::uint16_t> scancode() const noexcept {
+        if (kind != PhysicalControlKind::Button || button < PhysicalButton::KeyFirst || button > PhysicalButton::KeyLast)
+            return std::nullopt;
+        return static_cast<std::uint16_t>(static_cast<unsigned>(button) - static_cast<unsigned>(PhysicalButton::KeyFirst));
     }
 
     bool operator==(const PhysicalControl& other) const noexcept {

@@ -45,6 +45,7 @@ bool isPlayStationController(const std::string& typeKey) {
 } // namespace
 
 std::string PhysicalControl::toKey() const {
+    if (const auto key = scancode()) return "key_scan_" + std::to_string(*key);
     if (kind == PhysicalControlKind::Button) {
         if (button >= PhysicalButton::RawFirst && button <= PhysicalButton::RawLast) {
             return "raw_btn_" + std::to_string(static_cast<unsigned>(button) - static_cast<unsigned>(PhysicalButton::RawFirst));
@@ -65,6 +66,13 @@ std::string PhysicalControl::toKey() const {
 }
 
 std::optional<PhysicalControl> PhysicalControl::fromKey(const std::string& key) {
+    if (key.starts_with("key_scan_")) {
+        const auto digits = key.substr(9);
+        if (digits.empty() || digits.size() > 3 || !std::all_of(digits.begin(), digits.end(),
+                [](char c) { return c >= '0' && c <= '9'; })) return std::nullopt;
+        const auto scan = std::stoul(digits);
+        return scan > 0 && scan < 512 ? std::optional {fromScancode(static_cast<std::uint16_t>(scan))} : std::nullopt;
+    }
     if (key.starts_with("raw_btn_")) {
         const auto digits = key.substr(8);
         if (digits.empty() || digits.size() > 3 || !std::all_of(digits.begin(), digits.end(),
@@ -90,6 +98,31 @@ std::optional<PhysicalControl> PhysicalControl::fromKey(const std::string& key) 
 }
 
 std::string PhysicalControl::displayLabel(const std::string& controllerTypeKey) const {
+    if (const auto scan = scancode()) {
+        if (*scan >= 4 && *scan <= 29) return std::string(1, static_cast<char>('A' + *scan - 4));
+        if (*scan >= 30 && *scan <= 38) return std::to_string(*scan - 29);
+        if (*scan == 39) return "0";
+        if (*scan >= 58 && *scan <= 69) return "F" + std::to_string(*scan - 57);
+        if (*scan >= 89 && *scan <= 97) return "Numpad " + std::to_string(*scan - 88);
+        if (*scan >= 104 && *scan <= 115) return "F" + std::to_string(*scan - 91);
+        switch (*scan) {
+        case 40: return "Enter"; case 41: return "Escape"; case 42: return "Backspace";
+        case 43: return "Tab"; case 44: return "Space"; case 45: return "-"; case 46: return "=";
+        case 47: return "["; case 48: return "]"; case 49: return "\\"; case 51: return ";";
+        case 52: return "'"; case 53: return "`"; case 54: return ","; case 55: return ".";
+        case 56: return "/"; case 57: return "Caps Lock"; case 73: return "Insert";
+        case 74: return "Home"; case 75: return "Page Up"; case 76: return "Delete";
+        case 77: return "End"; case 78: return "Page Down"; case 79: return "Right";
+        case 80: return "Left"; case 81: return "Down"; case 82: return "Up";
+        case 83: return "Num Lock"; case 84: return "Numpad /"; case 85: return "Numpad *";
+        case 86: return "Numpad -"; case 87: return "Numpad +"; case 88: return "Numpad Enter";
+        case 98: return "Numpad 0"; case 99: return "Numpad ."; case 101: return "Application";
+        case 224: return "Left Ctrl"; case 225: return "Left Shift"; case 226: return "Left Alt";
+        case 227: return "Left Meta"; case 228: return "Right Ctrl"; case 229: return "Right Shift";
+        case 230: return "Right Alt"; case 231: return "Right Meta";
+        default: return "Key " + std::to_string(*scan);
+        }
+    }
     const bool ps = isPlayStationController(controllerTypeKey);
     if (kind == PhysicalControlKind::Button) {
         if (button >= PhysicalButton::RawFirst && button <= PhysicalButton::RawLast) {

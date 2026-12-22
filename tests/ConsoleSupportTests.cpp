@@ -1,4 +1,5 @@
 #include "TestHarness.hpp"
+#include "N64TestRom.hpp"
 #include "retroblast/adapters/CoreRegistry.hpp"
 #include "retroblast/host/CoreFileSystem.hpp"
 #include "retroblast/host/LibretroHost.hpp"
@@ -9,6 +10,7 @@
 #include <cmath>
 #include <fstream>
 #include <set>
+#include <thread>
 
 using namespace retroblast;
 
@@ -18,7 +20,7 @@ void testConsoleProfilesAndAnalog() {
     for (const auto console : registry.registeredConsoles()) {
         const auto* adapter = registry.findAdapter(console);
         const auto* core = registry.defaultCoreForConsole(console);
-        RB_REQUIRE(adapter && core && core->console == console, "Every console has its own default core");
+        RB_REQUIRE(adapter && core && core->console == console, "Each console has a default core");
         RB_REQUIRE(adapters::consoleFromKey(adapter->profile().key) == console, "Console storage key roundtrip");
         std::set<std::string> keys;
         for (const auto& action : adapter->actions()) {
@@ -27,7 +29,7 @@ void testConsoleProfilesAndAnalog() {
         }
         if (console != adapters::ConsoleId::Nes) RB_REQUIRE(adapter->actions().back().id == adapters::ActionId::Start, "Start is configured last");
     }
-    RB_REQUIRE(registry.defaultCoreForConsole(adapters::ConsoleId::PlayStation)->coreId == "swanstation", "PS1 uses SwanStation");
+    RB_REQUIRE(registry.defaultCoreForConsole(adapters::ConsoleId::PlayStation)->coreId == "mednafen_psx", "PS1 defaults to Beetle PSX");
     RB_REQUIRE(registry.findAdapter(adapters::ConsoleId::GameBoy)->supportsExtension("GB"), "Case insensitive cartridge filter");
     RB_REQUIRE(!registry.findAdapter(adapters::ConsoleId::PlayStation)->supportsExtension("zip"), "Disc archives cannot lose companion tracks");
 
@@ -64,6 +66,77 @@ void testConsoleProfilesAndAnalog() {
     devices.setAxisState(identity.runtimeId, input::PhysicalAxis::RightX, 1.0f);
     router.updateFrame(devices, ports, profiles);
     RB_REQUIRE(router.queryLibretroInput(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R) == 1, "N64 right stick drives independent C-Right");
+}
+
+void testAnalogGameplaySwitchForEveryConsole() {
+    const auto cores = adapters::CoreRegistry::createDefaultPhase0();
+    using A = adapters::ActionId;
+    using namespace input;
+    for (const auto console : cores.registeredConsoles()) {
+        DeviceRegistry devices;
+        DeviceIdentity first;
+        first.runtimeId = 401; first.controllerTypeKey = "analog_switch"; first.individualDeviceKey = "first";
+        first = devices.registerDevice(first);
+        auto second = first;
+        second.runtimeId = 402; second.individualDeviceKey = "second";
+        second = devices.registerDevice(second);
+        PortAssigner ports;
+        ports.configure(2, false, devices.connectedDevices());
+        ports.assignToPort(first.runtimeId, 0); ports.assignToPort(second.runtimeId, 1);
+        auto profile = MappingProfile::createDefaultForConsole(console, first.controllerTypeKey);
+        profile.analogDpadEnabled = true;
+        profile.menuShortcut = {PhysicalButton::Guide};
+        profile.bindings[A::AnalogUp] = PhysicalControl::fromAxis(PhysicalAxis::LeftY, false);
+        profile.bindings[A::AnalogDown] = PhysicalControl::fromAxis(PhysicalAxis::LeftY, true);
+        profile.bindings[A::AnalogLeft] = PhysicalControl::fromAxis(PhysicalAxis::LeftX, false);
+        profile.bindings[A::AnalogRight] = PhysicalControl::fromAxis(PhysicalAxis::LeftX, true);
+        profile.bindings[A::A] = PhysicalControl::fromButton(PhysicalButton::South);
+        profile.bindings[A::B] = PhysicalControl::fromAxis(PhysicalAxis::RightY, false);
+        profile.bindings[A::TurboB] = PhysicalControl::fromAxis(PhysicalAxis::RightX, true);
+        ProfileStoreMemory profiles;
+        profiles.upsert(profile); // Shared enabled mapping for both players.
+        for (const auto& device : {first, second}) {
+            devices.setAxisState(device.runtimeId, PhysicalAxis::LeftX, 1);
+            devices.setAxisState(device.runtimeId, PhysicalAxis::RightX, 1);
+            devices.setAxisState(device.runtimeId, PhysicalAxis::RightY, -1);
+            devices.setAxisState(device.runtimeId, PhysicalAxis::LeftTrigger, 1);
+            devices.setButtonState(device.runtimeId, PhysicalButton::DPadLeft, true);
+            devices.setButtonState(device.runtimeId, PhysicalButton::South, true);
+        }
+        const auto* adapter = cores.findAdapter(console);
+        const bool native = std::any_of(adapter->actions().begin(), adapter->actions().end(), [](const auto& action) { return action.isAnalog; });
+        InputRouter router;
+        router.configureSession(*adapter, "analog_switch_game");
+        profile.individualDeviceKey = first.individualDeviceKey;
+        for (const bool enabled : {true, false, true, false}) {
+            profile.analogEnabled = enabled;
+            profiles.upsert(profile);
+            router.updateFrame(devices, ports, profiles);
+            for (unsigned stick = 0; stick < 2; ++stick)
+                for (unsigned axis = 0; axis < 2; ++axis)
+                    if (!enabled) RB_REQUIRE(router.queryLibretroInput(0, RETRO_DEVICE_ANALOG, stick, axis) == 0,
+                        "Off clears both native sticks immediately");
+            RB_REQUIRE(router.queryLibretroInput(0, RETRO_DEVICE_ANALOG, 0, 0) == (native && enabled ? 32767 : 0),
+                "Analog gameplay follows the switch on every console");
+            RB_REQUIRE(router.queryLibretroInput(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT) == (enabled ? 1 : 0),
+                "Off disables stick-to-D-pad movement");
+            const int b = adapter->retroPadIdForAction(A::B);
+            RB_REQUIRE(router.queryLibretroInput(0, RETRO_DEVICE_JOYPAD, 0, b) == (enabled ? 1 : 0),
+                "Off disables stick-bound game buttons and turbo");
+            RB_REQUIRE(router.queryLibretroInput(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_LEFT) == 1 &&
+                router.queryLibretroInput(0, RETRO_DEVICE_JOYPAD, 0, adapter->retroPadIdForAction(A::A)) == 1,
+                "Physical D-pad and face buttons remain usable");
+            RB_REQUIRE(router.queryLibretroInput(1, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_RIGHT) == 1 &&
+                router.queryLibretroInput(1, RETRO_DEVICE_ANALOG, 0, 0) == (native ? 32767 : 0),
+                "Another identical player's sticks stay enabled");
+            if (console == adapters::ConsoleId::PlayStation)
+                RB_REQUIRE(router.queryLibretroInput(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_L2) == 1,
+                    "Off preserves analog triggers");
+            if (console == adapters::ConsoleId::N64)
+                RB_REQUIRE(router.queryLibretroInput(0, RETRO_DEVICE_JOYPAD, 0, adapter->retroPadIdForAction(A::CameraUp)) == (enabled ? 1 : 0),
+                    "Off also blocks the right stick's C-button mapping");
+        }
+    }
 }
 
 void testAnalogDpadToggleForEveryConsole() {
@@ -127,7 +200,13 @@ void testSeparateMappingSections() {
         const unsigned expectedSticks = console == adapters::ConsoleId::PlayStation ? 2 : 1;
         RB_REQUIRE(adapter->profile().analogStickCount == expectedSticks, "Correct one/two-stick diagram for the console");
         const auto axes = std::count_if(analog.actions().begin(), analog.actions().end(), [](const auto& action) { return action.isAnalog; });
-        RB_REQUIRE(axes == expectedSticks * 4, "Analog wizard contains only the console's stick directions and clicks");
+        RB_REQUIRE(axes == expectedSticks * 4 && analog.totalSteps() == expectedSticks * 4,
+            "Analog wizard contains only directions, with no L3/R3 steps");
+        input::MappingWizard all;
+        all.begin(*adapter, device, original, true, true);
+        RB_REQUIRE(std::none_of(all.actions().begin(), all.actions().end(), [](const auto& action) {
+            return action.id == A::L3 || action.id == A::R3;
+        }), "Combined setup also omits L3/R3 recording");
         auto time = input::MappingWizard::Clock::now();
         while (analog.state() != input::WizardState::Review) {
             const auto action = *analog.currentAction();
@@ -158,6 +237,7 @@ void testSeparateMappingSections() {
         for (const auto& action : adapter->actions())
             if (!action.isAnalog && action.id != A::L3 && action.id != A::R3)
                 RB_REQUIRE(result.bindingFor(action.id) == original.bindingFor(action.id), "Analog setup preserves every digital mapping");
+        result.analogEnabled = false;
         result.analogDpadEnabled = false; // Preserve a pause-menu opt-out when buttons are reconfigured.
         input::MappingWizard buttons;
         buttons.begin(*adapter, device, result, true, false, {}, {}, input::MappingSection::Buttons);
@@ -175,7 +255,8 @@ void testSeparateMappingSections() {
         RB_REQUIRE(buttons.confirm(), "Confirm buttons independently");
         for (const auto& action : analog.actions())
             RB_REQUIRE(buttons.resultProfile().bindingFor(action.id) == result.bindingFor(action.id), "Button setup preserves analog directions and clicks");
-        RB_REQUIRE(!buttons.resultProfile().analogDpadEnabled, "Button setup preserves the analog navigation preference");
+        RB_REQUIRE(!buttons.resultProfile().analogDpadEnabled && !buttons.resultProfile().analogEnabled,
+            "Button setup preserves the disabled analog preference");
     }
 }
 
@@ -254,22 +335,23 @@ std::pair<std::string, std::vector<std::uint8_t>> syntheticRom(adapters::Console
         bytes[0x1A2] = 0xFF; bytes[0x1A3] = 0xFF; // ROM end.
         bytes[0x1A5] = 0xFF; bytes[0x1A9] = 0xFF; bytes[0x1AA] = 0xFF; bytes[0x1AB] = 0xFF;
         bytes[0x1F0] = 'U';
+        bytes[0x1B0] = 'R'; bytes[0x1B1] = 'A';
+        bytes[0x1B5] = 0x20; bytes[0x1B7] = 1;
+        bytes[0x1B9] = 0x20; bytes[0x1BA] = 0x3F; bytes[0x1BB] = 0xFF;
         bytes[0x200] = 0x46; bytes[0x201] = 0xFC; bytes[0x202] = 0x27;
-        bytes[0x204] = 0x60; bytes[0x205] = 0xFE; // MOVE #$2700,SR; BRA to self.
+        // MOVE.B #$5A,$200001; BRA to self. Check that the CPU executed our ROM.
+        const std::uint8_t program[] {
+            0x13,0xfc,0,0x5a,0,0x20,0,1,
+            // Sample each physical port into consecutive bytes of odd-lane SRAM.
+            0x13,0xf9,0,0xa1,0,3,0,0x20,0,3,
+            0x13,0xf9,0,0xa1,0,5,0,0x20,0,5,
+            0x60,0xfe
+        };
+        std::copy(std::begin(program), std::end(program), bytes.begin() + 0x204);
         return {"idle.md", std::move(bytes)};
     }
     if (console == C::N64) {
-        std::vector<std::uint8_t> bytes(1024 * 1024, 0);
-        auto word = [&](unsigned offset, std::uint32_t value) {
-            for (unsigned i = 0; i < 4; ++i) bytes[offset+i] = static_cast<std::uint8_t>(value >> (24-8*i));
-        };
-        word(0, 0x80371240); word(4, 0xF); word(8, 0x80000400);
-        // Original DMEM boot loop: configure NTSC VI timing, then idle.
-        word(0x40, 0x3C0AA440); word(0x44, 0x34090002); word(0x48, 0xAD49000C);
-        word(0x4C, 0x3409020D); word(0x50, 0xAD490018);
-        word(0x54, 0x1000FFFF); word(0x58, 0);
-        bytes[0x3E] = 'E';
-        return {"idle.z64", std::move(bytes)};
+        return {"idle.z64", test::makeN64FramebufferRom()};
     }
     if (console == C::PlayStation) {
         std::vector<std::uint8_t> bytes(4096, 0);
@@ -285,6 +367,29 @@ std::pair<std::string, std::vector<std::uint8_t>> syntheticRom(adapters::Console
     return {};
 }
 
+void testGenesisReload(host::LibretroHost& host, std::vector<std::uint8_t> rom) {
+    std::string error;
+    host.unloadRom();
+    rom[0x1F0] = 'E';
+    std::vector<std::uint8_t> smd(512 + rom.size());
+    for (std::size_t i = 0; i < rom.size(); ++i) {
+        const auto block = i / 16384;
+        smd[512 + block*16384 + (i%2 ? 0 : 8192) + i%16384/2] = rom[i];
+    }
+    RB_REQUIRE(host.loadRom("pal.smd", smd, &error), "Load interleaved SMD: " + error);
+    RB_REQUIRE(host.timingInfo().detectedRegion == adapters::Region::Pal, "PAL cartridge timing");
+    RB_REQUIRE(host.start(), "Run Genesis on the gameplay thread");
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (host.emulatedFrameCount() < 3 && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    host.pause();
+    const auto ram = host.readSaveRam();
+    RB_REQUIRE(host.emulatedFrameCount() >= 3 && !ram.empty() && ram.front() == 0x5a, "Run decoded SMD");
+    const auto state = host.serializeState(&error);
+    RB_REQUIRE(!state.empty() && host.reset() && host.unserializeState(state, &error), "Restore paused game: " + error);
+    RB_REQUIRE(host.stepSingleFrame(), "Advance the restored game");
+}
+
 void testBundledCoresInitialize() {
 #ifdef RETROBLAST_TEST_CORE_DIRECTORY
     auto registry = adapters::CoreRegistry::createDefaultPhase0();
@@ -293,11 +398,13 @@ void testBundledCoresInitialize() {
     std::filesystem::create_directories(root / "saves");
     for (const auto console : registry.registeredConsoles()) {
         if (console == adapters::ConsoleId::Nes) continue;
-        const auto* descriptor = registry.defaultCoreForConsole(console);
+        for (const auto& descriptorValue : registry.coresForConsole(console)) {
+        const auto* descriptor = &descriptorValue;
         const auto path = std::filesystem::path(RETROBLAST_TEST_CORE_DIRECTORY) / (descriptor->libraryBaseName + RETROBLAST_TEST_CORE_SUFFIX);
         std::string error;
         auto backend = host::DynamicLibraryCoreBackend::load(path.string(), &error);
         RB_REQUIRE(backend != nullptr, "Bundled " + descriptor->displayName + " opens: " + error);
+        const auto coreApi = backend->api();
         host::LibretroHost host;
         host.setLogCallback([](int, const std::string& message) { std::cerr << message; });
         kitfs::FileSystem fileSystem;
@@ -313,18 +420,71 @@ void testBundledCoresInitialize() {
             std::string loadPath = romPath.string();
             if (console == adapters::ConsoleId::PlayStation) {
                 const auto virtualPath = host.resourcePath(fileSystem.resource(kitfs::Uri::fromLocalPath(romPath)));
-                RB_REQUIRE(virtualPath.has_value(), "SwanStation negotiates frontend VFS");
+                RB_REQUIRE(virtualPath.has_value(), "PS1 core negotiates frontend VFS");
                 loadPath = *virtualPath;
             }
             RB_REQUIRE(host.loadRom(loadPath, rom, &error), "Load synthetic " + filename + ": " + error);
             host.setControllerPortDevice(0, registry.findAdapter(console)->profile().libretroControllerDevice);
+            if (console == adapters::ConsoleId::Genesis) {
+                host.setControllerPortDevice(1, RETRO_DEVICE_JOYPAD);
+                host.setInputCallbacks({{}, [](unsigned port, unsigned, unsigned, unsigned id) {
+                    return id == (port == 0 ? RETRO_DEVICE_ID_JOYPAD_A : RETRO_DEVICE_ID_JOYPAD_R);
+                }});
+            }
             for (int frame = 0; frame < 3; ++frame) RB_REQUIRE(host.stepSingleFrame(), "Run synthetic " + filename);
             RB_REQUIRE(host.emulatedFrameCount() == 3, "Emulated frames produced for " + filename);
+            if (console == adapters::ConsoleId::Genesis) {
+                const auto ram = host.readSaveRam();
+                RB_REQUIRE(ram.size() == 8192 && ram.front() == 0x5a, "68000 writes cartridge SRAM");
+                RB_REQUIRE((ram[1] & 0x30) == 0x20 && (ram[2] & 0x30) == 0x10,
+                           "Active-low Genesis B and C reach distinct controller ports");
+                RB_REQUIRE(!host.videoBuffer().snapshot().rgbaPixels.empty(), "Genesis produces video");
+                RB_REQUIRE(host.audioBuffer().availableFrames() > 0, "Genesis mixes FM and PSG");
+            }
+            if (console == adapters::ConsoleId::N64) {
+                const auto frame = host.videoBuffer().snapshot();
+                RB_REQUIRE(!frame.rgbaPixels.empty() && !host.isShutdownRequested(), "GLideN64 produces a GPU frame");
+                bool red = false;
+                for (std::size_t i = 0; i + 3 < frame.rgbaPixels.size(); i += 4)
+                    red |= frame.rgbaPixels[i] > 180 && frame.rgbaPixels[i+1] < 60 && frame.rgbaPixels[i+2] < 60;
+                const auto* ram = static_cast<const std::uint32_t*>(coreApi.retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM));
+                RB_REQUIRE(ram && ram[0x10000/4] == 0xf801f801, "N64 CPU executes the original framebuffer program");
+                RB_REQUIRE(red, "Original N64 framebuffer passes through GLideN64 and Kit2D readback");
+            }
             auto state = host.serializeState(&error);
             RB_REQUIRE(!state.empty(), "Save synthetic " + filename + ": " + error);
             RB_REQUIRE(host.unserializeState(state, &error), "Restore synthetic " + filename + ": " + error);
+            if (console == adapters::ConsoleId::N64) {
+                auto battery = host.readSaveRam();
+                RB_REQUIRE(battery.size() == 0x48800, "Next exposes the compatible cartridge/controller-pak save prefix");
+                battery.front() = 0xa5;
+                RB_REQUIRE(host.writeSaveRam(battery) && host.readSaveRam() == battery, "N64 battery save round-trip");
+                RB_REQUIRE(host.start(), "Start N64 on the actual gameplay thread");
+                const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+                while (host.emulatedFrameCount() < 6 && std::chrono::steady_clock::now() < deadline)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                host.pause();
+                RB_REQUIRE(host.emulatedFrameCount() >= 6 && !host.isShutdownRequested(), "GPU context migrates to gameplay");
+                host.setCoreOption("mupen64plus-43screensize", "960x720");
+                host.unloadRom();
+                RB_REQUIRE(host.loadRom(loadPath, rom, &error), "Reload N64 at its selected resolution: " + error);
+                for (int i = 0; i < 3; ++i) RB_REQUIRE(host.stepSingleFrame(), "Resize N64 GPU output");
+                const auto resized = host.videoBuffer().snapshot();
+                RB_REQUIRE(resized.width == 960 && resized.height == 720 && !host.isShutdownRequested(),
+                           "Restart applies the core resolution to its new offscreen framebuffer");
+                RB_REQUIRE(host.reset() && host.stepSingleFrame() && !host.isShutdownRequested(), "Paused GPU reset/frame advance");
+                host.unloadRom();
+                host.setCoreOption("mupen64plus-rdp-plugin", "angrylion");
+                host.setCoreOption("mupen64plus-rsp-plugin", "cxd4");
+                RB_REQUIRE(host.loadRom(loadPath, rom, &error), "Next's explicit software renderer loads: " + error);
+                for (int i = 0; i < 3; ++i) RB_REQUIRE(host.stepSingleFrame(), "Software N64 frame");
+                const auto software = host.videoBuffer().snapshot();
+                RB_REQUIRE(!software.rgbaPixels.empty() && !host.isShutdownRequested(), "Angrylion software fallback produces video");
+            }
+            if (console == adapters::ConsoleId::Genesis) testGenesisReload(host, rom);
         }
         host.unloadCore();
+        }
     }
     std::filesystem::remove_all(root);
 #endif
@@ -334,6 +494,7 @@ int main() {
     return test::runTestSuite("ConsoleSupportTests", [] {
         testConsoleProfilesAndAnalog();
         testAnalogDpadToggleForEveryConsole();
+        testAnalogGameplaySwitchForEveryConsole();
         testSeparateMappingSections();
         testDiscFileSystemAndIdentity();
         testBundledCoresInitialize();

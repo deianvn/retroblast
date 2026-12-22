@@ -31,14 +31,16 @@ StandardConsoleAdapter::StandardConsoleAdapter(ConsoleId console) {
     };
     switch (console) {
     case ConsoleId::Snes:
-        profile_.defaultCoreId = "bsnes2014_performance";
+        profile_.defaultCoreId = "supafaust";
         profile_.supportedExtensions = {".sfc", ".smc", ".fig", ".swc", ".zip"};
         add(ActionId::B,"B",RETRO_DEVICE_ID_JOYPAD_B); add(ActionId::A,"A",RETRO_DEVICE_ID_JOYPAD_A);
         add(ActionId::Y,"Y",RETRO_DEVICE_ID_JOYPAD_Y); add(ActionId::X,"X",RETRO_DEVICE_ID_JOYPAD_X);
         add(ActionId::L,"L",RETRO_DEVICE_ID_JOYPAD_L); add(ActionId::R,"R",RETRO_DEVICE_ID_JOYPAD_R);
         break;
     case ConsoleId::Genesis:
-        profile_.defaultCoreId = "blastem";
+        profile_.defaultCoreId = "ares_md";
+        profile_.maxPorts = 2;
+        profile_.supportedCheatFormats.clear();
         profile_.supportedExtensions = {".md", ".gen", ".bin", ".smd", ".zip"};
         add(ActionId::A,"A",RETRO_DEVICE_ID_JOYPAD_B); add(ActionId::B,"B",RETRO_DEVICE_ID_JOYPAD_A);
         add(ActionId::R,"C",RETRO_DEVICE_ID_JOYPAD_R);
@@ -60,10 +62,10 @@ StandardConsoleAdapter::StandardConsoleAdapter(ConsoleId console) {
         }
         break;
     case ConsoleId::PlayStation:
-        profile_.defaultCoreId = "swanstation";
+        profile_.defaultCoreId = "mednafen_psx";
         profile_.analogStickCount = 2;
-        profile_.supportedExtensions = {".cue", ".chd", ".pbp", ".iso", ".m3u", ".exe"};
-        profile_.libretroControllerDevice = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 0); // SwanStation DualShock.
+        profile_.supportedExtensions = {".cue", ".chd", ".bin", ".iso", ".m3u", ".exe"};
+        profile_.libretroControllerDevice = RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_ANALOG, 1); // Core-advertised DualShock preferred by host.
         add(ActionId::B,"Cross",RETRO_DEVICE_ID_JOYPAD_B); add(ActionId::A,"Circle",RETRO_DEVICE_ID_JOYPAD_A);
         add(ActionId::Y,"Square",RETRO_DEVICE_ID_JOYPAD_Y); add(ActionId::X,"Triangle",RETRO_DEVICE_ID_JOYPAD_X);
         add(ActionId::L,"L1",RETRO_DEVICE_ID_JOYPAD_L); add(ActionId::R,"R1",RETRO_DEVICE_ID_JOYPAD_R);
@@ -72,7 +74,7 @@ StandardConsoleAdapter::StandardConsoleAdapter(ConsoleId console) {
         analog(false); analog(true);
         break;
     case ConsoleId::N64:
-        profile_.defaultCoreId = "parallel_n64";
+        profile_.defaultCoreId = "mupen64plus_next";
         profile_.standardPorts = profile_.maxPorts = 4;
         profile_.supportedExtensions = {".z64", ".n64", ".v64", ".zip"};
         add(ActionId::A,"A",RETRO_DEVICE_ID_JOYPAD_B); add(ActionId::B,"B",RETRO_DEVICE_ID_JOYPAD_Y);
@@ -91,9 +93,10 @@ StandardConsoleAdapter::StandardConsoleAdapter(ConsoleId console) {
 
 std::vector<CoreOption> StandardConsoleAdapter::defaultCoreOptions(Region) const {
     if (profile_.id == ConsoleId::PlayStation)
-        return {{"swanstation_GPU_Renderer","Software"}};
+        return {{"beetle_psx_internal_resolution", "1x(native)"}};
     if (profile_.id == ConsoleId::N64)
-        return {{"parallel-n64-gfxplugin","angrylion"}, {"parallel-n64-alt-map","enabled"}};
+        return {{"mupen64plus-rdp-plugin","gliden64"}, {"mupen64plus-rsp-plugin","hle"},
+                {"mupen64plus-ThreadedRenderer","False"}, {"mupen64plus-alt-map","True"}};
     return {};
 }
 int StandardConsoleAdapter::retroPadIdForAction(ActionId action) const noexcept {

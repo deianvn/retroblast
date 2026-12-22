@@ -1,6 +1,9 @@
 #include "retroblast/platform/PlatformPaths.hpp"
 
-#include <SDL3/SDL.h>
+#include <kit2d/core.hpp>
+#if defined(__ANDROID__)
+#include <kit2d/platform/android/Activity.hpp>
+#endif
 
 #include <memory>
 #include <vector>
@@ -20,23 +23,22 @@ std::string embeddedFrameworksDir();
 namespace retroblast::platform {
 namespace {
 
-std::filesystem::path sdlPrefPath() {
-    std::unique_ptr<char, decltype(&SDL_free)> raw {
-        SDL_GetPrefPath("retroblast", "retroblast"),
-        SDL_free
-    };
-    if (raw && raw.get()[0] != '\0') {
-        return std::filesystem::path { raw.get() };
+std::filesystem::path preferenceDirectory() {
+    try {
+        return kit2d::preferencePath("retroblast", "retroblast");
+    } catch (const kit2d::Err& error) {
+        kit2d::logWarning(error.what());
+        return std::filesystem::current_path() / "retroblast-data";
     }
-    return std::filesystem::current_path() / "retroblast-data";
 }
 
-std::filesystem::path sdlBasePath() {
-    const char* raw = SDL_GetBasePath();
-    if (raw && raw[0] != '\0') {
-        return std::filesystem::path { raw };
+std::filesystem::path baseDirectory() {
+    try {
+        return kit2d::basePath();
+    } catch (const kit2d::Err& error) {
+        kit2d::logWarning(error.what());
+        return std::filesystem::current_path();
     }
-    return std::filesystem::current_path();
 }
 
 } // namespace
@@ -56,15 +58,15 @@ storage::StorageLayout resolvePlatformStorageLayout(
         std::filesystem::path { tvos::cacheableStorageRoot() }
     );
 #elif defined(__ANDROID__)
-    const char* internalPath = SDL_GetAndroidInternalStoragePath();
-    const char* externalPath = SDL_GetAndroidExternalStoragePath();
+    const char* internalPath = kit2d::android::internalStoragePath();
+    const char* externalPath = kit2d::android::externalStoragePath();
     const std::filesystem::path persistent =
-        (internalPath && internalPath[0] != '\0') ? std::filesystem::path { internalPath } : sdlPrefPath();
+        (internalPath && internalPath[0] != '\0') ? std::filesystem::path { internalPath } : preferenceDirectory();
     const std::filesystem::path mediaRoot =
         (externalPath && externalPath[0] != '\0') ? std::filesystem::path { externalPath } : persistent;
     return storage::StorageLayout::fromSplitRoots(persistent, mediaRoot);
 #else
-    return storage::StorageLayout::fromSingleRoot(sdlPrefPath());
+    return storage::StorageLayout::fromSingleRoot(preferenceDirectory());
 #endif
 }
 
@@ -77,7 +79,7 @@ std::filesystem::path resolveBundledCorePath(
         return explicitCorePath;
     }
 
-    const std::filesystem::path base = sdlBasePath();
+    const std::filesystem::path base = baseDirectory();
     std::vector<std::filesystem::path> candidates;
 
 #if defined(TARGET_OS_TV) && TARGET_OS_TV

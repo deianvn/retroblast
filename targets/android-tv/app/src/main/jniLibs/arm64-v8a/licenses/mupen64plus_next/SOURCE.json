@@ -1,0 +1,7 @@
+{
+  "id": "mupen64plus_next",
+  "repository": "https://github.com/libretro/mupen64plus-libretro-nx.git",
+  "revision": "8623e490a8773fcb6c10f424cebbdb0ac44e88ea",
+  "library": "mupen64plus_next_libretro",
+  "license": "GPL-2.0-or-later"
+}

@@ -5,9 +5,9 @@
 #include "retroblast/input/DeviceRegistry.hpp"
 #include "retroblast/input/MappingWizard.hpp"
 
-#include <SDL3/SDL.h>
 #include <kit2d/core.hpp>
 
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <memory>
@@ -30,46 +30,22 @@ enum class UiCommand : std::uint8_t {
     Quit,
 };
 
+enum class KeyboardInputMode { Menus, Gameplay, Capture };
+
 struct PlatformUiEvent {
     UiCommand command { UiCommand::None };
     input::DeviceRuntimeId sourceDeviceId { 0 };
     bool fromRemoteOrKeyboard { false };
 };
 
-struct PlatformPointerEvent {
-    float x { 0.0f };
-    float y { 0.0f };
-    bool leftClick { false };
-    bool rightClick { false };
-    int scrollY { 0 };
-};
-
-enum class PlatformTouchPhase : std::uint8_t {
-    Down = 0,
-    Move,
-    Up,
-    Cancel,
-};
-
-struct PlatformTouchEvent {
-    PlatformTouchPhase phase { PlatformTouchPhase::Down };
-    float x { 0.0f };
-    float y { 0.0f };
-};
-
 struct PlatformFrameEvents {
-    bool quitRequested { false };
-    bool enteredBackground { false };
-    bool enteredForeground { false };
-    int verticalNavigation { 0 };
+    kit2d::EventFrame input;
+    kit2d::TextInput text;
     std::vector<PlatformUiEvent> uiEvents;
+    std::vector<PlatformUiEvent> heldDirections;
     std::vector<input::WizardCaptureEvent> wizardEvents;
     std::vector<input::DeviceIdentity> connectedDevices;
     std::vector<input::DeviceRuntimeId> disconnectedDevices;
-    std::vector<char> typedChars;
-    bool backspacePressed { false };
-    std::vector<PlatformPointerEvent> pointerEvents;
-    std::vector<PlatformTouchEvent> touchEvents;
 };
 
 struct TvPlatformConfig {
@@ -80,8 +56,7 @@ struct TvPlatformConfig {
     bool hidden { false };
 };
 
-// Owns SDL3 + kit2d runtime, streaming emulator framebuffer texture, SDL3 AudioStream
-// pacing, raw gamepad/TV-remote discovery, and OS lifecycle signals.
+// Maps Kit2D device events to RetroBlast controller profiles and menu commands.
 class TvPlatform {
 public:
     TvPlatform();
@@ -99,15 +74,16 @@ public:
 
     using NavigationResolver = std::function<std::optional<UiCommand>(input::DeviceRuntimeId, input::PhysicalButton)>;
     void setNavigationResolver(NavigationResolver resolver) { navigationResolver_ = std::move(resolver); }
-    PlatformFrameEvents pollEvents(input::DeviceRegistry& registry, bool textEntryActive = false);
+    using NavigationControlResolver = std::function<std::optional<UiCommand>(input::DeviceRuntimeId, const input::PhysicalControl&)>;
+    void setNavigationControlResolver(NavigationControlResolver resolver) { navigationControlResolver_ = std::move(resolver); }
+    PlatformFrameEvents pollEvents(input::DeviceRegistry& registry, bool textEntryActive = false,
+        KeyboardInputMode keyboardMode = KeyboardInputMode::Menus);
 
-    // Emulator streaming video texture upload and presentation on the active SDL_Renderer.
     void uploadEmulatorFrame(const host::VideoFrame& frame);
     void setVideoFiltering(bool linear);
     void renderEmulatorFrame(int dstX, int dstY, int dstW, int dstH);
-    bool hasEmulatorTexture() const noexcept { return emulatorTexture_ != nullptr; }
+    bool hasEmulatorTexture() const noexcept { return static_cast<bool>(emulatorTexture_); }
 
-    // SDL3 AudioStream real-time PCM pacing decoupled from kit2d's WAV sound mixer.
     bool configureAudio(double sampleRateHz, std::string* errorOut = nullptr);
     void pumpAudio(host::AudioRingBuffer& ringBuffer);
     void setAudioPaused(bool paused);
@@ -115,39 +91,41 @@ public:
 
     kit2d::Point outputSize() const;
     kit2d::Graphics& graphics() noexcept { return graphics_; }
-    SDL_Renderer* sdlRenderer() const noexcept;
-    SDL_Window* sdlWindow() const noexcept;
 
 private:
     UiCommand navigationCommand(input::DeviceRuntimeId device, input::PhysicalButton button, UiCommand fallback) const;
     NavigationResolver navigationResolver_;
-    void openGamepad(SDL_JoystickID id, input::DeviceRegistry& registry, PlatformFrameEvents& out);
-    void closeGamepad(SDL_JoystickID id, input::DeviceRegistry& registry, PlatformFrameEvents& out);
-    void openRawJoystick(SDL_JoystickID id, input::DeviceRegistry& registry, PlatformFrameEvents& out);
-    void closeRawJoystick(SDL_JoystickID id, input::DeviceRegistry& registry, PlatformFrameEvents& out);
-    input::DeviceIdentity buildDeviceIdentity(SDL_Gamepad* pad, SDL_JoystickID id) const;
-    input::DeviceIdentity buildRawJoystickIdentity(SDL_Joystick* joy, SDL_JoystickID id) const;
+    NavigationControlResolver navigationControlResolver_;
+    UiCommand navigationControlCommand(input::DeviceRuntimeId device, const input::PhysicalControl& control, UiCommand fallback) const;
+    void routeAxisNavigation(input::DeviceRuntimeId device, input::PhysicalAxis axis, float value, bool remote, PlatformFrameEvents& events);
+    void syncKeyboards(input::DeviceRegistry& registry, PlatformFrameEvents& events, bool present);
+    std::optional<PlatformUiEvent> keyboardDirection(input::DeviceRegistry& registry, std::uint16_t scancode) const;
+    void routeKey(const kit2d::KeyEvent& key, KeyboardInputMode mode, bool editing,
+                  input::DeviceRegistry& registry, PlatformFrameEvents& events);
+    void releaseKeys(input::DeviceRegistry& registry, PlatformFrameEvents& events);
+    void routeController(const kit2d::ControlEvent& event, input::DeviceRegistry& registry, PlatformFrameEvents& events);
+    void routeButton(input::DeviceRuntimeId device, input::PhysicalButton button, bool pressed,
+                     input::DeviceRegistry& registry, PlatformFrameEvents& events);
+    void routeRawButton(const kit2d::RawButtonEvent& event, input::DeviceRegistry& registry, PlatformFrameEvents& events);
+    void routeAxis(input::DeviceRuntimeId device, input::PhysicalAxis axis, float value, bool raw,
+                   input::DeviceRegistry& registry, PlatformFrameEvents& events);
+    void collectHeldDirections(input::DeviceRegistry& registry, PlatformFrameEvents& events) const;
+    static input::DeviceIdentity buildDeviceIdentity(const kit2d::ControllerInfo& info);
 
     std::unique_ptr<kit2d::Kit> kit_;
     std::unique_ptr<kit2d::Window> window_;
     kit2d::Graphics graphics_;
 
     bool linearFiltering_ { false };
-    SDL_Texture* emulatorTexture_ { nullptr };
-    std::uint32_t textureWidth_ { 0 };
-    std::uint32_t textureHeight_ { 0 };
+    kit2d::Texture emulatorTexture_;
 
-    SDL_AudioStream* audioStream_ { nullptr };
-    double currentSampleRateHz_ { 0.0 };
+    std::unique_ptr<kit2d::PcmStream> audioStream_;
     bool audioPaused_ { false };
     std::vector<std::int16_t> audioScratch_;
 
-    std::unordered_map<SDL_JoystickID, SDL_Gamepad*> openGamepads_;
-    std::unordered_map<SDL_JoystickID, SDL_Joystick*> openRawJoysticks_;
-    std::unordered_map<SDL_JoystickID, std::array<bool, 6>> axisHighState_;
-    std::unordered_map<SDL_JoystickID, Uint8> lastHatState_;
-    bool hasActiveFinger_ { false };
-    SDL_FingerID activeFingerId_ { 0 };
+    std::unordered_map<input::DeviceRuntimeId, std::array<bool, 12>> axisHighState_;
+    std::unordered_map<input::DeviceRuntimeId, std::array<bool, 4>> lastHatState_;
+    std::uint64_t nextKeyboardCheck_ { 0 };
 };
 
 } // namespace retroblast::platform

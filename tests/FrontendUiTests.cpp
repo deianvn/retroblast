@@ -1,14 +1,19 @@
+#include "retroblast/adapters/ConsoleGroups.hpp"
 #include "TestHarness.hpp"
+#include "N64TestRom.hpp"
 #include "retroblast/input/MenuShortcutCapture.hpp"
+#include "retroblast/input/KeyboardController.hpp"
 #include "ZipTestHelpers.hpp"
 
 #include "retroblast/adapters/NesAdapter.hpp"
 #include "retroblast/frontend/FocusGraph.hpp"
+#include "retroblast/frontend/ControllerDiagram.hpp"
 #include "retroblast/frontend/GameGenieKeyboard.hpp"
 #include "retroblast/frontend/TvFrontendApp.hpp"
 #include "retroblast/storage/AtomicFile.hpp"
 
 #include <kitfs/kitfs.hpp>
+#include <kit2d/testing/Runtime.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -25,6 +30,25 @@ using namespace retroblast::adapters;
 using namespace retroblast::frontend;
 using namespace retroblast::platform;
 using namespace retroblast::storage;
+
+void waitForLoading(TvFrontendApp& app) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (app.isLoading() && std::chrono::steady_clock::now() < deadline) {
+        app.updateLoading();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    RB_REQUIRE(!app.isLoading(), "Background ROM loading completes");
+}
+TvScreen settledScreen(TvFrontendApp& app) { waitForLoading(app); return app.currentScreen(); }
+void captureNavigationDirections(TvFrontendApp& app, retroblast::input::DeviceRuntimeId id) {
+    using namespace retroblast::input;
+    if (app.currentScreen() != TvScreen::NavigationSetup) return;
+    for (const auto button : {PhysicalButton::DPadUp, PhysicalButton::DPadDown, PhysicalButton::DPadLeft, PhysicalButton::DPadRight}) {
+        app.dispatchControllerEvent({id, PhysicalControl::fromButton(button),true,1});
+        app.updateControllerMapping(MappingWizard::Clock::now()+std::chrono::seconds(2));
+        app.dispatchControllerEvent({id, PhysicalControl::fromButton(button),false,0});
+    }
+}
 
 std::vector<std::uint8_t> makeSyntheticNesRom(std::uint8_t marker) {
     std::vector<std::uint8_t> rom(16 + 16384 + 8192, 0);
@@ -45,6 +69,7 @@ std::vector<std::uint8_t> makeSyntheticNesRom(std::uint8_t marker) {
 
 class ProtectedMockRemoteFtp final : public kitfs::VfsBackend {
 public:
+    std::function<void()> beforeRead;
     int readCount {0};
     void addFile(std::string path, std::vector<std::uint8_t> bytes) { files_[std::move(path)] = std::move(bytes); }
     ProtectedMockRemoteFtp() {
@@ -125,6 +150,7 @@ public:
         if (!creds.has_value() || creds->username != "retro" || creds->password != "blast") {
             return kitfs::Error::make(kitfs::ErrorCode::AuthRequired, "NAS login required");
         }
+        if (beforeRead) beforeRead();
         ++readCount;
         const auto it = files_.find(target.path());
         if (it == files_.end()) {
@@ -322,7 +348,7 @@ void testGameGenieKeyboardInput() {
     RB_REQUIRE(submitted == "OZTLLX" && kb.buffer().empty(), "Submitted code returned and buffer cleared");
 }
 
-void testHeadlessAppWithKit2dExternalBackend() {
+void testHeadlessAppWithKit2d() {
     const auto dataDir = std::filesystem::temp_directory_path() / "retroblast_ui_smoke";
     std::filesystem::remove_all(dataDir);
 
@@ -333,8 +359,8 @@ void testHeadlessAppWithKit2dExternalBackend() {
 
     TvFrontendApp app;
     std::string err;
-    RB_REQUIRE(app.initialize(opts, &err), "TvFrontendApp failed to init with kit2d+SDL3 backend: " + err);
-    RB_REQUIRE(app.currentScreen() == TvScreen::ConsoleLibrary, "App boots on Console Library screen");
+    RB_REQUIRE(app.initialize(opts, &err), "TvFrontendApp failed to initialize with Kit2D: " + err);
+    RB_REQUIRE(settledScreen(app) == TvScreen::ConsoleLibrary, "App boots on Console Library screen");
     RB_REQUIRE(app.run() == 0, "Headless UI render loop exited cleanly");
 
     std::filesystem::remove_all(dataDir);
@@ -364,7 +390,7 @@ void testKitfsBrowseAndLaunchRomEndToEnd() {
 
     // Console-only Home -> NES -> ROMs -> Browse for ROM file.
     for (int i = 0; i < 3; ++i) app.dispatchUiEvent({ UiCommand::Select, 0, true });
-    RB_REQUIRE(app.currentScreen() == TvScreen::FileBrowser, "Entered KitFS FileBrowser through ROMs");
+    RB_REQUIRE(settledScreen(app) == TvScreen::FileBrowser, "Entered KitFS FileBrowser through ROMs");
     RB_REQUIRE(app.browserController() != nullptr, "BrowserController available");
 
     // Open externalDir and render a frame through KitFS BrowserView + kit2d SpriteBatch.
@@ -384,7 +410,7 @@ void testKitfsBrowseAndLaunchRomEndToEnd() {
     // Confirm Adventure.nes -> identifies ROM, adds to LibraryIndex, transitions to AssignControllers.
     app.browserController()->activateFileRow(romIdx);
     RB_REQUIRE(
-        app.currentScreen() == TvScreen::AssignControllers,
+        settledScreen(app) == TvScreen::AssignControllers,
         "Opening .nes ROM in KitFS launches into AssignControllers"
     );
     const auto games = app.libraryIndex().gamesForConsole(ConsoleId::Nes);
@@ -421,14 +447,14 @@ void testKitfsSetCoreRomsFolderAndRemoteAuthEndToEnd() {
 
         // Open NES menu, then ROMs.
         app.dispatchUiEvent({ UiCommand::Select, 0, true });
-        RB_REQUIRE(app.currentScreen() == TvScreen::ConsoleMenu, "Entered NES menu");
+        RB_REQUIRE(settledScreen(app) == TvScreen::ConsoleMenu, "Entered NES menu");
         app.dispatchUiEvent({ UiCommand::Select, 0, true });
-        RB_REQUIRE(app.currentScreen() == TvScreen::ConsoleGames, "Entered NES ConsoleGames");
+        RB_REQUIRE(settledScreen(app) == TvScreen::ConsoleGames, "Entered NES ConsoleGames");
 
         // With 0 games: row 0 = Browse ROM File, row 1 = Set ROMs Folder (FCEUmm)
         app.dispatchUiEvent({ UiCommand::Down, 0, true });
         app.dispatchUiEvent({ UiCommand::Select, 0, true });
-        RB_REQUIRE(app.currentScreen() == TvScreen::FileBrowser, "Entered KitFS folder picker for FCEUmm");
+        RB_REQUIRE(settledScreen(app) == TvScreen::FileBrowser, "Entered KitFS folder picker for FCEUmm");
         RB_REQUIRE(
             app.browserController()->mode() == kitfs::ui::BrowserMode::SelectDirectory,
             "KitFS BrowserController is in SelectDirectory mode"
@@ -445,7 +471,7 @@ void testKitfsSetCoreRomsFolderAndRemoteAuthEndToEnd() {
         );
         app.dispatchUiEvent({ UiCommand::Select, 0, true });
 
-        RB_REQUIRE(app.currentScreen() == TvScreen::ConsoleGames, "Returned to ConsoleGames after setting folder");
+        RB_REQUIRE(settledScreen(app) == TvScreen::ConsoleGames, "Returned to ConsoleGames after setting folder");
         RB_REQUIRE(
             app.coreStorageConfig().coreRomsFolder("fceumm").value() ==
                 kitfs::Uri::fromLocalPath(dirA).toString(false),
@@ -458,14 +484,14 @@ void testKitfsSetCoreRomsFolderAndRemoteAuthEndToEnd() {
 
         // Open CoreSettings screen, render it, select FCEUmm row (index 0), and switch folder to dirB!
         app.openCoreSettings(std::nullopt);
-        RB_REQUIRE(app.currentScreen() == TvScreen::CoreSettings, "Entered CoreSettings");
+        RB_REQUIRE(settledScreen(app) == TvScreen::CoreSettings, "Entered CoreSettings");
         app.renderSingleFrame();
         app.dispatchUiEvent({ UiCommand::Select, 0, true });
-        RB_REQUIRE(app.currentScreen() == TvScreen::FileBrowser, "Entered folder picker from CoreSettings");
+        RB_REQUIRE(settledScreen(app) == TvScreen::FileBrowser, "Entered folder picker from CoreSettings");
         RB_REQUIRE(app.browserController()->openPath(dirB.string()), "Opened dirB");
         app.dispatchUiEvent({ UiCommand::Start, 0, true }); // Test Start shortcut to confirm folder!
 
-        RB_REQUIRE(app.currentScreen() == TvScreen::CoreSettings, "Returned to CoreSettings");
+        RB_REQUIRE(settledScreen(app) == TvScreen::CoreSettings, "Returned to CoreSettings");
         RB_REQUIRE(
             app.coreStorageConfig().coreRomsFolder("fceumm").value() ==
                 kitfs::Uri::fromLocalPath(dirB).toString(false),
@@ -486,7 +512,7 @@ void testKitfsSetCoreRomsFolderAndRemoteAuthEndToEnd() {
             "Added remote FTP mount"
         );
         app.openFileBrowser(std::nullopt, {});
-        RB_REQUIRE(app.currentScreen() == TvScreen::FileBrowser, "Opened global KitFS FileBrowser");
+        RB_REQUIRE(settledScreen(app) == TvScreen::FileBrowser, "Opened global KitFS FileBrowser");
 
         // Find Living Room NAS row in Sources root and activate -> opens CredentialsModal
         int nasRow = -1;
@@ -525,7 +551,7 @@ void testKitfsSetCoreRomsFolderAndRemoteAuthEndToEnd() {
         RB_REQUIRE(remoteRomRow >= 0, "RemoteQuest.nes listed over FTP");
         app.browserController()->activateFileRow(remoteRomRow);
         RB_REQUIRE(
-            app.currentScreen() == TvScreen::AssignControllers,
+            settledScreen(app) == TvScreen::AssignControllers,
             "Opening remote FTP ROM transitions cleanly to AssignControllers"
         );
 
@@ -573,7 +599,7 @@ void testKitfsRegisterSmbServerDirectlyFromFileBrowser() {
 
         // Console-only Home -> NES -> ROMs -> Browse for ROM file.
         for (int i = 0; i < 3; ++i) app.dispatchUiEvent({ UiCommand::Select, 0, true });
-        RB_REQUIRE(app.currentScreen() == TvScreen::FileBrowser, "Entered FileBrowser through ROMs");
+        RB_REQUIRE(settledScreen(app) == TvScreen::FileBrowser, "Entered FileBrowser through ROMs");
         RB_REQUIRE(app.browserController()->isAtSourcesRoot(), "FileBrowser starts at Sources root");
 
         // Find the "+ Add Network / Storage Source" row right inside KitFS Sources and activate it.
@@ -612,7 +638,7 @@ void testKitfsRegisterSmbServerDirectlyFromFileBrowser() {
         app.dispatchUiEvent({ UiCommand::Select, 0, true });
 
         RB_REQUIRE(!app.isAddSourceModalOpen(), "Add Source modal closed after submit");
-        RB_REQUIRE(app.currentScreen() == TvScreen::FileBrowser, "Stayed in FileBrowser to browse SMB share");
+        RB_REQUIRE(settledScreen(app) == TvScreen::FileBrowser, "Stayed in FileBrowser to browse SMB share");
         RB_REQUIRE(
             !app.browserController()->isAtSourcesRoot() &&
                 app.browserController()->currentDirectory().toString(false) == "smb://192.168.1.50/Games",
@@ -635,13 +661,13 @@ void testKitfsRegisterSmbServerDirectlyFromFileBrowser() {
         RB_REQUIRE(romIdx >= 0, "Contra.nes listed inside registered SMB share");
         app.browserController()->activateFileRow(romIdx);
         RB_REQUIRE(
-            app.currentScreen() == TvScreen::AssignControllers,
+            settledScreen(app) == TvScreen::AssignControllers,
             "Opening Contra.nes from SMB transitions cleanly to AssignControllers"
         );
 
         // Also verify setting FCEUmm's ROMs folder from a bare SMB host (share enumeration!)
         app.openCoreRomsFolderPicker("fceumm");
-        RB_REQUIRE(app.currentScreen() == TvScreen::FileBrowser, "Opened FCEUmm folder picker");
+        RB_REQUIRE(settledScreen(app) == TvScreen::FileBrowser, "Opened FCEUmm folder picker");
         RB_REQUIRE(
             app.browserController()->isAtSourcesRoot(),
             "Folder picker starts at Sources root when no custom folder is configured"
@@ -953,8 +979,11 @@ void testKitfsCyrillicCp1251EncodingAndCoreSettingsPersistence() {
 
         app.openCoreSettings(std::nullopt);
         // Filename encoding follows all registered core folder rows.
-        for (std::size_t i = 0; i < app.coreRegistry().registeredConsoles().size(); ++i)
-            app.dispatchUiEvent({ UiCommand::Down, 0, true });
+        for (const auto console : app.coreRegistry().registeredConsoles()) {
+            const auto count = app.coreRegistry().coresForConsole(console).size();
+            for (std::size_t i = 0; i < count; ++i)
+                app.dispatchUiEvent({ UiCommand::Down, 0, true });
+        }
         app.dispatchUiEvent({ UiCommand::Right, 0, true }); // UTF-8
         app.dispatchUiEvent({ UiCommand::Right, 0, true }); // CP1251
         app.renderSingleFrame();
@@ -980,7 +1009,7 @@ void testKitfsCyrillicCp1251EncodingAndCoreSettingsPersistence() {
 
         app.browserController()->activateFileRow(romIdx);
         RB_REQUIRE(
-            app.currentScreen() == TvScreen::AssignControllers,
+            settledScreen(app) == TvScreen::AssignControllers,
             "Opened CP1251 Cyrillic ROM cleanly via raw wire URI"
         );
         const auto games = app.libraryIndex().gamesForConsole(ConsoleId::Nes);
@@ -1028,26 +1057,26 @@ void testConsoleMenusPagingAndController() {
     send(UiCommand::Right);
     send(UiCommand::Left);
     send(UiCommand::Menu);
-    RB_REQUIRE(app.currentScreen() == TvScreen::ConsoleLibrary, "Home only exposes vertical console navigation");
+    RB_REQUIRE(settledScreen(app) == TvScreen::ConsoleLibrary, "Home only exposes vertical console navigation");
     send(UiCommand::Down);
     send(UiCommand::Select);
-    RB_REQUIRE(app.currentScreen() == TvScreen::ConsoleMenu && app.selectedConsole() == ConsoleId::Snes,
+    RB_REQUIRE(settledScreen(app) == TvScreen::ConsoleMenu && app.selectedConsole() == ConsoleId::Snes,
         "Down from NES opens SNES");
     send(UiCommand::Back);
     send(UiCommand::Down);
     send(UiCommand::Select);
-    RB_REQUIRE(app.currentScreen() == TvScreen::ConsoleMenu && app.selectedConsole() == ConsoleId::Genesis,
+    RB_REQUIRE(settledScreen(app) == TvScreen::ConsoleMenu && app.selectedConsole() == ConsoleId::Genesis,
         "SEGA follows SNES in the vertical list");
     send(UiCommand::Back);
-    for (int i = 0; i < 7; ++i) send(UiCommand::Down);
-    // Eight consoles and a separated navigation entry wrap back to NES.
+    for (int i = 0; i < 5; ++i) send(UiCommand::Down);
+    // Six console menus and the navigation entry wrap back to NES.
     RB_REQUIRE(app.setCoreRomsFolderAndScan("fceumm", romDir.string(), &err), "Set source: " + err);
     send(UiCommand::Select);
-    RB_REQUIRE(app.currentScreen() == TvScreen::ConsoleMenu, "Console opens submenu");
+    RB_REQUIRE(settledScreen(app) == TvScreen::ConsoleMenu, "Console opens submenu");
     RB_REQUIRE(app.emulationHost().state() == retroblast::host::HostState::CoreLoaded, "Console automatically loads core");
     app.renderSingleFrame();
     send(UiCommand::Select);
-    RB_REQUIRE(app.currentScreen() == TvScreen::ConsoleGames, "ROMS opens full list");
+    RB_REQUIRE(settledScreen(app) == TvScreen::ConsoleGames, "ROMS opens full list");
     send(UiCommand::Right);
     RB_REQUIRE(app.focusedGameIndex() == 7, "Right selects next page");
     send(UiCommand::Right);
@@ -1055,26 +1084,21 @@ void testConsoleMenusPagingAndController() {
     send(UiCommand::Left);
     RB_REQUIRE(app.focusedGameIndex() == 7, "Left selects previous page");
     send(UiCommand::Left);
-    int windowCount = 0;
-    auto** windows = SDL_GetWindows(&windowCount);
-    RB_REQUIRE(windows && windowCount == 1, "One frontend window available");
-    auto* window = windows[0];
-    SDL_free(windows);
-    RB_REQUIRE(SDL_SetWindowSize(window, 1920, 1080), "Resize frontend to 1080p");
+    kit2d::testing::resizeWindow(1920, 1080);
     app.renderSingleFrame();
     send(UiCommand::Right);
     RB_REQUIRE(app.focusedGameIndex() == 12, "1080p uses twelve larger rows instead of a fixed page limit");
-    RB_REQUIRE(SDL_SetWindowSize(window, 1280, 720), "Restore frontend to 720p");
+    kit2d::testing::resizeWindow(1280, 720);
 
     app.renderSingleFrame();
     send(UiCommand::Menu);
-    RB_REQUIRE(app.currentScreen() == TvScreen::FileBrowser && app.browserController()->mode() == kitfs::ui::BrowserMode::SelectDirectory,
+    RB_REQUIRE(settledScreen(app) == TvScreen::FileBrowser && app.browserController()->mode() == kitfs::ui::BrowserMode::SelectDirectory,
         "ROMs source directory shortcut opens picker");
     send(UiCommand::Back);
     // Browser Back may navigate to its parent; return through the selected directory action instead.
     RB_REQUIRE(app.browserController()->openPath(romDir.string()), "Open source");
     send(UiCommand::Start);
-    RB_REQUIRE(app.currentScreen() == TvScreen::ConsoleGames, "Source picker returns to ROMs");
+    RB_REQUIRE(settledScreen(app) == TvScreen::ConsoleGames, "Source picker returns to ROMs");
     send(UiCommand::Back);
     send(UiCommand::Down); // Configure Controller follows ROMs; cheats are in-game only.
     const auto layout = retroblast::storage::StorageLayout::fromSingleRoot(opts.dataDirOverride);
@@ -1088,13 +1112,13 @@ void testConsoleMenusPagingAndController() {
     pad.individualDeviceKey = "pad2";
     app.deviceRegistry().registerDevice(pad);
     app.dispatchUiEvent({UiCommand::Select, 202, false});
-    RB_REQUIRE(app.currentScreen() == TvScreen::ControllerSetup, "Controller opens the two-section configuration page");
+    RB_REQUIRE(settledScreen(app) == TvScreen::ControllerSetup, "Controller opens the two-section configuration page");
     app.renderSingleFrame();
     app.dispatchUiEvent({UiCommand::Right, 202, false}); // Yes
     app.dispatchUiEvent({UiCommand::Select, 101, false});
-    RB_REQUIRE(app.currentScreen() == TvScreen::ControllerSetup, "Other pad cannot start target mapping");
+    RB_REQUIRE(settledScreen(app) == TvScreen::ControllerSetup, "Other pad cannot start target mapping");
     app.dispatchUiEvent({UiCommand::Select, 202, false});
-    RB_REQUIRE(app.currentScreen() == TvScreen::ControlsWizard && app.mappingWizard().totalSteps() == 4 && app.mappingWizard().section() == retroblast::input::MappingSection::Analog,
+    RB_REQUIRE(settledScreen(app) == TvScreen::ControlsWizard && app.mappingWizard().totalSteps() == 4 && app.mappingWizard().section() == retroblast::input::MappingSection::Analog,
         "The lower section configures only stick directions");
     RB_REQUIRE(app.mappingWizard().targetDevice().runtimeId == 202, "Configures the entering pad, not first pad");
     app.renderSingleFrame();
@@ -1107,7 +1131,7 @@ void testConsoleMenusPagingAndController() {
     send(UiCommand::Back); // Return to console menu.
     send(UiCommand::Down); // Video
     send(UiCommand::Select);
-    RB_REQUIRE(app.currentScreen() == TvScreen::VideoSettings, "Video opens core options");
+    RB_REQUIRE(settledScreen(app) == TvScreen::VideoSettings, "Video opens core options");
     send(UiCommand::Right); // 4:3 aspect
     send(UiCommand::Down);
     send(UiCommand::Right); // Integer scaling
@@ -1124,7 +1148,7 @@ void testConsoleMenusPagingAndController() {
     restarted.dispatchUiEvent({UiCommand::Select, 0, true});
     for (int i = 0; i < 2; ++i) restarted.dispatchUiEvent({UiCommand::Down, 0, true});
     restarted.dispatchUiEvent({UiCommand::Select, 0, true});
-    RB_REQUIRE(restarted.currentScreen() == TvScreen::VideoSettings, "Reopen saved video settings");
+    RB_REQUIRE(settledScreen(restarted) == TvScreen::VideoSettings, "Reopen saved video settings");
     restarted.dispatchUiEvent({UiCommand::Right, 0, true});
     RB_REQUIRE(readFileText(layout.profilesDir() / "video_fceumm.rbcfg", saved), "Read video after restart");
     RB_REQUIRE(saved.find("\"_frontend.aspect\" \"2\"") != std::string::npos &&
@@ -1134,7 +1158,7 @@ void testConsoleMenusPagingAndController() {
     std::filesystem::remove_all(root);
 }
 
-void testSdlStickClicksForRawAndPartiallyMappedControllers() {
+void testStickClicksForRawAndPartiallyMappedControllers() {
     using namespace retroblast::input;
     DeviceRegistry devices;
     retroblast::platform::TvPlatform platform;
@@ -1142,43 +1166,30 @@ void testSdlStickClicksForRawAndPartiallyMappedControllers() {
     config.hidden = true;
     std::string error;
     RB_REQUIRE(platform.initialize(config, devices, &error), "Initialize controller platform: " + error);
-    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     auto exercise = [&](const char* name, bool mapped, bool includeClicks) {
-        SDL_VirtualJoystickDesc desc;
-        SDL_INIT_INTERFACE(&desc);
-        desc.type = SDL_JOYSTICK_TYPE_UNKNOWN;
-        desc.name = name;
-        desc.nbuttons = 16;
-        desc.naxes = 4;
-        desc.nhats = 1;
-        const auto id = SDL_AttachVirtualJoystick(&desc);
-        RB_REQUIRE(id != 0, "Attach virtual controller");
+        std::string mapping;
         if (mapped) {
-            char guid[33];
-            SDL_GUIDToString(SDL_GetJoystickGUIDForID(id), guid, sizeof(guid));
-            std::string mapping = std::string(guid) + "," + name + ",a:b1,b:b2,x:b0,y:b3,back:b6,start:b7,leftx:a0,lefty:a1,rightx:a2,righty:a3,";
+            mapping = "a:b1,b:b2,x:b0,y:b3,back:b6,start:b7,leftx:a0,lefty:a1,rightx:a2,righty:a3,";
             if (includeClicks) mapping += "leftstick:b8,rightstick:b9,";
-            RB_REQUIRE(SDL_AddGamepadMapping(mapping.c_str()) >= 0, "Install virtual gamepad mapping");
         }
+        kit2d::testing::VirtualController joystick(name, 16, 4, 1, mapping);
+        const auto id = joystick.id();
         platform.pollEvents(devices);
         RB_REQUIRE(devices.isConnected(id), "Virtual controller discovered");
-        auto* joystick = SDL_OpenJoystick(id);
-        RB_REQUIRE(joystick != nullptr, "Open virtual joystick");
         NesAdapter nes;
         MappingWizard wizard;
         wizard.begin(nes, *devices.findIdentity(id), MappingProfile::createDefaultForConsole(ConsoleId::Nes));
         auto feed = [&]() {
-            SDL_UpdateJoysticks();
             const auto frame = platform.pollEvents(devices);
             for (const auto& event : frame.wizardEvents) wizard.handleEvent(event);
             if (wizard.state() == WizardState::HoldingInput) wizard.tick(MappingWizard::Clock::now() + std::chrono::seconds(2));
             return frame;
         };
         wizard.retestAction(ActionId::Select);
-        RB_REQUIRE(SDL_SetJoystickVirtualAxis(joystick, 0, 25000), "Move stick while clicking");
+        joystick.axis(0, 25000);
         feed();
         RB_REQUIRE(wizard.state() == WizardState::WaitingForInput, "Stick motion does not steal Select capture");
-        RB_REQUIRE(SDL_SetJoystickVirtualButton(joystick, 8, true), "Press left stick click");
+        joystick.button(8, true);
         const auto pressed = feed();
         RB_REQUIRE(wizard.state() == WizardState::WaitingForRelease, "L3 click reaches wizard: " + std::string(name));
         const auto expectedL3 = mapped && includeClicks ? PhysicalControl::fromButton(PhysicalButton::LeftStick) : PhysicalControl::fromRawButton(8);
@@ -1186,12 +1197,12 @@ void testSdlStickClicksForRawAndPartiallyMappedControllers() {
         const auto eventsForClick = std::count_if(pressed.wizardEvents.begin(), pressed.wizardEvents.end(),
             [&](const auto& event) { return event.pressed && event.control == expectedL3; });
         RB_REQUIRE(eventsForClick == 1, "Mapped click is delivered once, without raw duplication");
-        SDL_SetJoystickVirtualButton(joystick, 8, false);
+        joystick.button(8, false);
         feed();
         RB_REQUIRE(wizard.currentAction()->id == ActionId::Start, "L3 release advances to Start");
-        SDL_SetJoystickVirtualButton(joystick, 9, true);
+        joystick.button(9, true);
         feed();
-        SDL_SetJoystickVirtualButton(joystick, 9, false);
+        joystick.button(9, false);
         feed();
         const auto expectedR3 = mapped && includeClicks ? PhysicalControl::fromButton(PhysicalButton::RightStick) : PhysicalControl::fromRawButton(9);
         RB_REQUIRE(wizard.workingProfile().bindingFor(ActionId::Start) == expectedR3 &&
@@ -1199,9 +1210,9 @@ void testSdlStickClicksForRawAndPartiallyMappedControllers() {
             "R3 Start and L3 Select coexist without raw button alias conflicts");
         // Arbitrary extra HID buttons must be capturable too, including buttons past the old 12-button limit.
         wizard.retestAction(ActionId::B);
-        SDL_SetJoystickVirtualButton(joystick, 15, true);
+        joystick.button(15, true);
         feed();
-        SDL_SetJoystickVirtualButton(joystick, 15, false);
+        joystick.button(15, false);
         feed();
         RB_REQUIRE(wizard.workingProfile().bindingFor(ActionId::B) == PhysicalControl::fromRawButton(15),
             "Extra raw button is captured even on a partially mapped gamepad");
@@ -1212,26 +1223,25 @@ void testSdlStickClicksForRawAndPartiallyMappedControllers() {
             if (button == expectedR3.button) return UiCommand::Back;
             return UiCommand::None;
         });
-        SDL_SetJoystickVirtualButton(joystick, 8, true);
+        joystick.button(8, true);
         auto navigation = feed();
         RB_REQUIRE(std::any_of(navigation.uiEvents.begin(), navigation.uiEvents.end(), [](const auto& event) { return event.command == UiCommand::Select; }),
             "Configured L3/raw button routes frontend OK");
-        SDL_SetJoystickVirtualButton(joystick, 8, false);
+        joystick.button(8, false);
         feed();
-        SDL_SetJoystickVirtualButton(joystick, 9, true);
+        joystick.button(9, true);
         navigation = feed();
         RB_REQUIRE(std::any_of(navigation.uiEvents.begin(), navigation.uiEvents.end(), [](const auto& event) { return event.command == UiCommand::Back; }),
             "Configured R3/raw button routes frontend Back");
-        SDL_SetJoystickVirtualButton(joystick, 9, false);
+        joystick.button(9, false);
         feed();
-        SDL_SetJoystickVirtualButton(joystick, 1, true);
+        joystick.button(1, true);
         navigation = feed();
         RB_REQUIRE(std::none_of(navigation.uiEvents.begin(), navigation.uiEvents.end(), [](const auto& event) { return event.command == UiCommand::Select; }),
             "Old default OK button stops navigating after reconfiguration");
-        SDL_SetJoystickVirtualButton(joystick, 1, false);
+        joystick.button(1, false);
         feed();
-        SDL_CloseJoystick(joystick);
-        SDL_DetachVirtualJoystick(id);
+        joystick.disconnect();
         platform.pollEvents(devices);
     };
     exercise("RetroBlast Raw Click Pad", false, false);
@@ -1259,7 +1269,7 @@ void testStandalonePauseMenuRollingHistoryAndInGameCheats() {
         std::string err;
         RB_REQUIRE(app.initialize(options, &err), "Launch history game: " + err);
         auto send = [&](UiCommand cmd) { app.dispatchUiEvent({cmd, 0, true}); };
-        RB_REQUIRE(app.currentScreen() == TvScreen::Playing, "Start game directly");
+        RB_REQUIRE(settledScreen(app) == TvScreen::Playing, "Start game directly");
         gameId = app.libraryIndex().gamesForConsole(ConsoleId::Nes)[0].identity.gameId;
         retroblast::input::DeviceIdentity pad;
         pad.runtimeId = 601;
@@ -1267,7 +1277,7 @@ void testStandalonePauseMenuRollingHistoryAndInGameCheats() {
         pad.individualDeviceKey = "hotplug_unique";
         pad.baseName = "New Gamepad";
         app.dispatchDeviceConnected(pad);
-        RB_REQUIRE(app.currentScreen() == TvScreen::NavigationSetup &&
+        RB_REQUIRE(settledScreen(app) == TvScreen::NavigationSetup &&
             app.emulationHost().state() == retroblast::host::HostState::GameLoadedPaused,
             "New controller immediately pauses game for navigation setup");
         auto secondPad = pad;
@@ -1275,32 +1285,36 @@ void testStandalonePauseMenuRollingHistoryAndInGameCheats() {
         secondPad.individualDeviceKey = "second_hotplug_unique";
         app.dispatchDeviceConnected(secondPad);
         const auto pausedAt = app.emulationHost().emulatedFrameCount();
-        for (auto button : {retroblast::input::PhysicalButton::LeftStick, retroblast::input::PhysicalButton::RightStick, retroblast::input::PhysicalButton::Touchpad}) {
+        for (auto button : {retroblast::input::PhysicalButton::LeftStick, retroblast::input::PhysicalButton::RightStick,
+            retroblast::input::PhysicalButton::DPadUp, retroblast::input::PhysicalButton::DPadDown,
+            retroblast::input::PhysicalButton::DPadLeft, retroblast::input::PhysicalButton::DPadRight, retroblast::input::PhysicalButton::Touchpad}) {
             app.dispatchControllerEvent({601, retroblast::input::PhysicalControl::fromButton(button), true, 1});
             app.updateControllerMapping(retroblast::input::MappingWizard::Clock::now() + std::chrono::seconds(2));
             app.dispatchControllerEvent({601, retroblast::input::PhysicalControl::fromButton(button), false, 0});
         }
-        RB_REQUIRE(app.currentScreen() == TvScreen::NavigationSetup && app.emulationHost().emulatedFrameCount() == pausedAt,
+        RB_REQUIRE(settledScreen(app) == TvScreen::NavigationSetup && app.emulationHost().emulatedFrameCount() == pausedAt,
             "Queued controllers each complete navigation while the game stays paused");
-        for (auto button : {retroblast::input::PhysicalButton::South, retroblast::input::PhysicalButton::East, retroblast::input::PhysicalButton::Guide}) {
+        for (auto button : {retroblast::input::PhysicalButton::South, retroblast::input::PhysicalButton::East,
+            retroblast::input::PhysicalButton::DPadUp, retroblast::input::PhysicalButton::DPadDown,
+            retroblast::input::PhysicalButton::DPadLeft, retroblast::input::PhysicalButton::DPadRight, retroblast::input::PhysicalButton::Guide}) {
             app.dispatchControllerEvent({602, retroblast::input::PhysicalControl::fromButton(button), true, 1});
             app.updateControllerMapping(retroblast::input::MappingWizard::Clock::now() + std::chrono::seconds(2));
             app.dispatchControllerEvent({602, retroblast::input::PhysicalControl::fromButton(button), false, 0});
         }
-        RB_REQUIRE(app.currentScreen() == TvScreen::AssignControllers &&
+        RB_REQUIRE(settledScreen(app) == TvScreen::AssignControllers &&
             app.emulationHost().state() == retroblast::host::HostState::GameLoadedPaused,
             "Finishing navigation opens player-side selection with gameplay paused");
         app.renderSingleFrame();
         app.dispatchUiEvent({UiCommand::Left, 601, false}); // First pad chooses Player 1.
         app.dispatchUiEvent({UiCommand::Right, 602, false}); // Second pad chooses Player 2.
         app.dispatchUiEvent({UiCommand::Select, 601, false});
-        RB_REQUIRE(app.currentScreen() == TvScreen::PauseMenu && app.emulationHost().state() == retroblast::host::HostState::GameLoadedPaused,
+        RB_REQUIRE(settledScreen(app) == TvScreen::PauseMenu && app.emulationHost().state() == retroblast::host::HostState::GameLoadedPaused,
             "Player selection returns to pause dialog and does not auto-resume");
         RB_REQUIRE(app.emulationHost().emulatedFrameCount() == pausedAt &&
             retroblast::storage::ProfileStore(layout).loadPortPreferences(ConsoleId::Nes, gameId).size() == 2,
             "Player sides persist without running any frames during the setup sequence");
         send(UiCommand::Select); // Explicit Resume.
-        RB_REQUIRE(app.currentScreen() == TvScreen::Playing, "Resume starts gameplay after controller setup");
+        RB_REQUIRE(settledScreen(app) == TvScreen::Playing, "Resume starts gameplay after controller setup");
         send(UiCommand::Menu);
         send(UiCommand::Down); // Save.
         for (int i = 0; i < 25; ++i) send(UiCommand::Select);
@@ -1310,32 +1324,32 @@ void testStandalonePauseMenuRollingHistoryAndInGameCheats() {
         app.renderSingleFrame();
         send(UiCommand::Down); // Load.
         send(UiCommand::Select);
-        RB_REQUIRE(app.currentScreen() == TvScreen::LoadHistory, "Load opens a history list");
+        RB_REQUIRE(settledScreen(app) == TvScreen::LoadHistory, "Load opens a history list");
         app.renderSingleFrame();
         send(UiCommand::Down); // Previous save, not latest.
         send(UiCommand::Select);
-        RB_REQUIRE(app.currentScreen() == TvScreen::Playing, "Load a previous save and return directly to game");
+        RB_REQUIRE(settledScreen(app) == TvScreen::Playing, "Load a previous save and return directly to game");
         history = saves.listSaveStateSlots(ConsoleId::Nes, gameId);
         RB_REQUIRE(history.size() == 20 && history.front().slotIndex == 25,
             "Loading appends a checkpoint of current progress and rotates history");
         send(UiCommand::Menu);
         send(UiCommand::Back);
-        RB_REQUIRE(app.currentScreen() == TvScreen::Playing, "Pause Back always resumes directly, independent of parent menus");
+        RB_REQUIRE(settledScreen(app) == TvScreen::Playing, "Pause Back always resumes directly, independent of parent menus");
         send(UiCommand::Menu);
         for (int i = 0; i < 3; ++i) send(UiCommand::Down);
         send(UiCommand::Select); // Reset immediately after Load.
-        RB_REQUIRE(app.currentScreen() == TvScreen::Playing && app.statusBanner() == "GAME RESET" &&
+        RB_REQUIRE(settledScreen(app) == TvScreen::Playing && app.statusBanner() == "GAME RESET" &&
             saves.listSaveStateSlots(ConsoleId::Nes, gameId).size() == 20,
             "Fourth entry resets and resumes while preserving save history");
         send(UiCommand::Menu);
         for (int i = 0; i < 5; ++i) send(UiCommand::Down);
         send(UiCommand::Select); // Close.
-        RB_REQUIRE(app.currentScreen() == TvScreen::ConsoleLibrary && app.emulationHost().state() == retroblast::host::HostState::Idle,
+        RB_REQUIRE(settledScreen(app) == TvScreen::ConsoleLibrary && app.emulationHost().state() == retroblast::host::HostState::Idle,
             "Sixth in-game entry closes the emulator session");
         send(UiCommand::Select); // NES.
         for (int i = 0; i < 3; ++i) send(UiCommand::Down);
         send(UiCommand::Select); // Settings.
-        RB_REQUIRE(app.currentScreen() == TvScreen::EmulatorSettings, "Per-emulator settings available outside game");
+        RB_REQUIRE(settledScreen(app) == TvScreen::EmulatorSettings, "Per-emulator settings available outside game");
         for (int i = 0; i < 19; ++i) send(UiCommand::Left);
         RB_REQUIRE(app.emulatorSettings().saveLimit(ConsoleId::Nes) == 1 && app.emulatorSettings().saveLimit(ConsoleId::Snes) == 20,
             "Save count configured independently for each emulator");
@@ -1355,7 +1369,7 @@ void testStandalonePauseMenuRollingHistoryAndInGameCheats() {
         send(UiCommand::Down);
         send(UiCommand::Select);
         send(UiCommand::Select); // Load the only save; its file is rotated out by the checkpoint.
-        RB_REQUIRE(app.currentScreen() == TvScreen::Playing && saves.listSaveStateSlots(ConsoleId::Nes, gameId).size() == 1 &&
+        RB_REQUIRE(settledScreen(app) == TvScreen::Playing && saves.listSaveStateSlots(ConsoleId::Nes, gameId).size() == 1 &&
             !std::filesystem::exists(saves.saveStatePath(ConsoleId::Nes, gameId, before)),
             "Limit-one loading keeps the selected state in memory before rotating its file");
         auto history = saves.listSaveStateSlots(ConsoleId::Nes, gameId);
@@ -1368,7 +1382,7 @@ void testStandalonePauseMenuRollingHistoryAndInGameCheats() {
         send(UiCommand::Down);
         send(UiCommand::Select);
         send(UiCommand::Select);
-        RB_REQUIRE(app.currentScreen() == TvScreen::LoadHistory && app.statusBanner().find("incompatible") != std::string::npos &&
+        RB_REQUIRE(settledScreen(app) == TvScreen::LoadHistory && app.statusBanner().find("incompatible") != std::string::npos &&
             saves.listSaveStateSlots(ConsoleId::Nes, gameId).size() == 2,
             "Incompatible states are rejected before creating a checkpoint or deleting history");
         send(UiCommand::Back); // Pause menu.
@@ -1376,7 +1390,7 @@ void testStandalonePauseMenuRollingHistoryAndInGameCheats() {
         send(UiCommand::Menu);
         for (int i = 0; i < 4; ++i) send(UiCommand::Down);
         send(UiCommand::Select);
-        RB_REQUIRE(app.currentScreen() == TvScreen::Cheats, "Fifth in-game entry opens cheats for active game");
+        RB_REQUIRE(settledScreen(app) == TvScreen::Cheats, "Fifth in-game entry opens cheats for active game");
         send(UiCommand::Select);
         for (char c : std::string("oztllx")) app.dispatchTextChar(c);
         send(UiCommand::Down);
@@ -1389,9 +1403,9 @@ void testStandalonePauseMenuRollingHistoryAndInGameCheats() {
             "Composite cheats remain supported in the in-game menu");
         send(UiCommand::Start);
         send(UiCommand::Back);
-        RB_REQUIRE(app.currentScreen() == TvScreen::PauseMenu, "Cheats returns to in-game menu");
+        RB_REQUIRE(settledScreen(app) == TvScreen::PauseMenu, "Cheats returns to in-game menu");
         send(UiCommand::Back);
-        RB_REQUIRE(app.currentScreen() == TvScreen::Playing, "Back resumes after nested Cheats screen");
+        RB_REQUIRE(settledScreen(app) == TvScreen::Playing, "Back resumes after nested Cheats screen");
         app.shutdown();
     }
     std::filesystem::remove_all(root);
@@ -1419,7 +1433,7 @@ void testAutomaticAndManualNavigationSetup() {
         std::string err;
         RB_REQUIRE(app.initialize(options, &err), "Initialize navigation app: " + err);
         app.dispatchDeviceConnected(first);
-        RB_REQUIRE(app.currentScreen() == TvScreen::NavigationSetup, "Unknown controller immediately opens navigation configuration");
+        RB_REQUIRE(settledScreen(app) == TvScreen::NavigationSetup, "Unknown controller immediately opens navigation configuration");
         app.renderSingleFrame();
         app.dispatchDeviceConnected(second);
         auto tap = [&](DeviceRuntimeId id, PhysicalButton button) {
@@ -1433,33 +1447,36 @@ void testAutomaticAndManualNavigationSetup() {
         tap(501, PhysicalButton::LeftStick);
         RB_REQUIRE(store.loadNavigationProfiles().empty(), "OK and Back must be different buttons");
         tap(501, PhysicalButton::RightStick);
+        captureNavigationDirections(app,501);
         RB_REQUIRE(store.loadNavigationProfiles().empty(), "Navigation waits for menu hotkey after OK and Back");
         tap(501, PhysicalButton::Touchpad);
-        RB_REQUIRE(app.currentScreen() == TvScreen::NavigationSetup && store.loadNavigationProfiles().size() == 1,
+        RB_REQUIRE(settledScreen(app) == TvScreen::NavigationSetup && store.loadNavigationProfiles().size() == 1,
             "Second new controller is configured next without overwriting first");
         tap(502, PhysicalButton::South);
         tap(502, PhysicalButton::East);
+        captureNavigationDirections(app,502);
         tap(502, PhysicalButton::Guide);
-        RB_REQUIRE(app.currentScreen() == TvScreen::ConsoleLibrary && store.loadNavigationProfiles().size() == 2 && store.loadProfiles().empty(),
+        RB_REQUIRE(settledScreen(app) == TvScreen::ConsoleLibrary && store.loadNavigationProfiles().size() == 2 && store.loadProfiles().empty(),
             "Navigation setup finishes independently of emulator/game mappings");
         app.renderSingleFrame();
         app.dispatchUiEvent({UiCommand::Up, 501, false}); // Bottom separated navigation entry.
         app.dispatchUiEvent({UiCommand::Select, 501, false});
-        RB_REQUIRE(app.currentScreen() == TvScreen::NavigationSetup, "Parent menu exposes Reconfigure Navigation below consoles");
+        RB_REQUIRE(settledScreen(app) == TvScreen::NavigationSetup, "Parent menu exposes Reconfigure Navigation below consoles");
         app.dispatchUiEvent({UiCommand::Back, 0, true});
         RB_REQUIRE(store.loadNavigationProfiles()[0].ok == PhysicalButton::LeftStick, "Cancel preserves previous navigation");
         app.dispatchUiEvent({UiCommand::Select, 501, false}); // Reconfigure again.
         tap(501, PhysicalButton::LeftStick);
         tap(501, PhysicalButton::RightStick);
+        captureNavigationDirections(app,501);
         app.dispatchControllerInputBatch({{501, PhysicalControl::fromButton(PhysicalButton::Back), true, 1},
             {501, PhysicalControl::fromButton(PhysicalButton::Start), true, 1}}, {{UiCommand::Back, 501, false}, {UiCommand::Start, 501, false}});
         app.updateControllerMapping(MappingWizard::Clock::now() + std::chrono::seconds(2));
         app.renderSingleFrame();
         app.dispatchControllerEvent({501, PhysicalControl::fromButton(PhysicalButton::Back), false, 0});
-        RB_REQUIRE(app.currentScreen() == TvScreen::NavigationSetup && store.loadNavigationProfiles()[0].menuShortcut ==
+        RB_REQUIRE(settledScreen(app) == TvScreen::NavigationSetup && store.loadNavigationProfiles()[0].menuShortcut ==
             std::vector<PhysicalButton>({PhysicalButton::Touchpad}), "Hotkey capture waits for every button to release and consumes menu actions");
         app.dispatchControllerEvent({501, PhysicalControl::fromButton(PhysicalButton::Start), false, 0});
-        RB_REQUIRE(app.currentScreen() == TvScreen::ConsoleLibrary && store.loadNavigationProfiles()[0].menuShortcut ==
+        RB_REQUIRE(settledScreen(app) == TvScreen::ConsoleLibrary && store.loadNavigationProfiles()[0].menuShortcut ==
             std::vector<PhysicalButton>({PhysicalButton::Back, PhysicalButton::Start}), "Record combination directly in navigation without a type selector");
 
         app.dispatchUiEvent({UiCommand::Down, 501, false}); // Bottom navigation entry wraps to NES.
@@ -1467,9 +1484,10 @@ void testAutomaticAndManualNavigationSetup() {
         app.dispatchUiEvent({UiCommand::Down, 501, false});
         app.dispatchUiEvent({UiCommand::Select, 501, false});
         app.dispatchUiEvent({UiCommand::Select, 501, false}); // No optional stick.
-        RB_REQUIRE(app.currentScreen() == TvScreen::ControlsWizard, "Configure gameplay after setting a navigation hotkey combination");
+        RB_REQUIRE(settledScreen(app) == TvScreen::ControlsWizard, "Configure gameplay after setting a navigation hotkey combination");
         tap(501, PhysicalButton::LeftStick);
         tap(501, PhysicalButton::RightStick);
+        captureNavigationDirections(app,501);
         RB_REQUIRE(app.mappingWizard().currentStepIndex() == 2, "OK and Back can also be mapped to gameplay actions");
         tap(501, PhysicalButton::Back);
         tap(501, PhysicalButton::Start);
@@ -1483,7 +1501,7 @@ void testAutomaticAndManualNavigationSetup() {
         app.dispatchDeviceDisconnected(501);
         first.runtimeId = 550;
         app.dispatchDeviceConnected(first);
-        RB_REQUIRE(app.currentScreen() == TvScreen::ConsoleLibrary, "Known controller reconnects with saved navigation");
+        RB_REQUIRE(settledScreen(app) == TvScreen::ConsoleLibrary, "Known controller reconnects with saved navigation");
         app.shutdown();
     }
     {
@@ -1491,7 +1509,7 @@ void testAutomaticAndManualNavigationSetup() {
         std::string err;
         RB_REQUIRE(app.initialize(options, &err), "Restart navigation app: " + err);
         app.dispatchDeviceConnected(first);
-        RB_REQUIRE(app.currentScreen() == TvScreen::ConsoleLibrary, "Navigation configuration survives app restart");
+        RB_REQUIRE(settledScreen(app) == TvScreen::ConsoleLibrary, "Navigation configuration survives app restart");
         RB_REQUIRE(store.loadNavigationProfiles()[0].menuShortcut == std::vector<PhysicalButton>({PhysicalButton::Back, PhysicalButton::Start}),
             "Navigation hotkey survives restart independently of gameplay mappings");
         app.shutdown();
@@ -1507,44 +1525,29 @@ void testPs4TouchpadClickMenuShortcut() {
     config.hidden = true;
     std::string error;
     RB_REQUIRE(platform.initialize(config, devices, &error), "Initialize touchpad test: " + error);
-    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
-    SDL_VirtualJoystickDesc desc;
-    SDL_INIT_INTERFACE(&desc);
-    desc.type = SDL_JOYSTICK_TYPE_UNKNOWN;
-    desc.name = "RetroBlast PS4 Touchpad Test";
-    desc.nbuttons = 16;
-    const auto id = SDL_AttachVirtualJoystick(&desc);
-    RB_REQUIRE(id != 0, "Attach virtual PS4-style controller");
-    char guid[33];
-    SDL_GUIDToString(SDL_GetJoystickGUIDForID(id), guid, sizeof(guid));
-    const std::string mapping = std::string(guid) + ",RetroBlast PS4 Touchpad Test,a:b0,b:b1,start:b7,touchpad:b14,";
-    RB_REQUIRE(SDL_AddGamepadMapping(mapping.c_str()) >= 0, "Map dedicated SDL touchpad button");
+    kit2d::testing::VirtualController joystick("RetroBlast PS4 Touchpad Test", 16, 0, 0,
+        "a:b0,b:b1,start:b7,touchpad:b14,");
+    const auto id = joystick.id();
     platform.pollEvents(devices);
-    auto* joystick = SDL_OpenJoystick(id);
-    RB_REQUIRE(joystick != nullptr && devices.isConnected(id), "Discover touchpad-capable controller");
+    RB_REQUIRE(devices.isConnected(id), "Discover touchpad-capable controller");
     MenuShortcutCapture capture;
     capture.begin(id, false, devices.stateOf(id));
     auto poll = [&]() {
-        SDL_UpdateJoysticks();
         const auto frame = platform.pollEvents(devices);
         for (const auto& event : frame.wizardEvents) capture.handleEvent(event);
         return frame;
     };
-    SDL_Event finger {};
-    finger.type = SDL_EVENT_GAMEPAD_TOUCHPAD_DOWN;
-    finger.gtouchpad.which = id;
-    finger.gtouchpad.pressure = 1.0f;
-    RB_REQUIRE(SDL_PushEvent(&finger), "Deliver finger contact without clicking");
+    joystick.touchpadContact();
     poll();
     RB_REQUIRE(capture.active() && capture.buttons().empty(), "Finger contact alone does not trigger a button shortcut");
-    RB_REQUIRE(SDL_SetJoystickVirtualButton(joystick, 14, true), "Press touchpad click");
+    joystick.button(14, true);
     const auto press = poll();
     const auto touchpad = PhysicalControl::fromButton(PhysicalButton::Touchpad);
     RB_REQUIRE(std::count_if(press.wizardEvents.begin(), press.wizardEvents.end(), [&](const auto& event) {
         return event.pressed && event.control == touchpad;
     }) == 1, "Touchpad click is delivered once under its dedicated identity");
     RB_REQUIRE(capture.active() && !capture.completed(), "Wait for touchpad release before saving shortcut");
-    SDL_SetJoystickVirtualButton(joystick, 14, false);
+    joystick.button(14, false);
     poll();
     RB_REQUIRE(capture.completed() && capture.buttons() == std::vector<PhysicalButton>({PhysicalButton::Touchpad}),
         "Record touchpad click as a single-button menu shortcut");
@@ -1569,22 +1572,21 @@ void testPs4TouchpadClickMenuShortcut() {
     NesAdapter nes;
     InputRouter router;
     router.configureSession(nes, "touchpad_game");
-    SDL_SetJoystickVirtualButton(joystick, 14, true);
+    joystick.button(14, true);
     poll();
     router.updateFrame(devices, assigner, profiles);
     RB_REQUIRE(router.consumePauseRequest(), "Persisted touchpad shortcut opens in-game menu");
     router.updateFrame(devices, assigner, profiles);
     RB_REQUIRE(!router.consumePauseRequest(), "Holding touchpad does not repeatedly trigger menu");
-    SDL_SetJoystickVirtualButton(joystick, 14, false);
+    joystick.button(14, false);
     poll();
-    SDL_CloseJoystick(joystick);
-    SDL_DetachVirtualJoystick(id);
+    joystick.disconnect();
     platform.pollEvents(devices);
     platform.shutdown();
     std::filesystem::remove_all(root);
 }
 
-void testSdlAnalogStickCenterRelease() {
+void testAnalogStickCenterRelease() {
     using namespace retroblast::input;
     DeviceRegistry devices;
     retroblast::platform::TvPlatform platform;
@@ -1592,32 +1594,19 @@ void testSdlAnalogStickCenterRelease() {
     config.hidden = true;
     std::string error;
     RB_REQUIRE(platform.initialize(config, devices, &error), "Initialize analog release test: " + error);
-    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     for (bool mapped : {false, true}) {
-        SDL_VirtualJoystickDesc desc;
-        SDL_INIT_INTERFACE(&desc);
-        desc.type = SDL_JOYSTICK_TYPE_UNKNOWN;
-        desc.name = mapped ? "RetroBlast Mapped Analog Release" : "RetroBlast Raw Analog Release";
-        desc.naxes = 4;
-        desc.nbuttons = 2;
-        const auto id = SDL_AttachVirtualJoystick(&desc);
-        RB_REQUIRE(id != 0, "Attach analog test controller");
-        if (mapped) {
-            char guid[33];
-            SDL_GUIDToString(SDL_GetJoystickGUIDForID(id), guid, sizeof(guid));
-            const std::string mapping = std::string(guid) + ",RetroBlast Mapped Analog Release,a:b0,b:b1,leftx:a0,lefty:a1,rightx:a2,righty:a3,";
-            RB_REQUIRE(SDL_AddGamepadMapping(mapping.c_str()) >= 0, "Map analog controller");
-        }
+        kit2d::testing::VirtualController joystick(
+            mapped ? "RetroBlast Mapped Analog Release" : "RetroBlast Raw Analog Release", 2, 4, 0,
+            mapped ? "a:b0,b:b1,leftx:a0,lefty:a1,rightx:a2,righty:a3," : "");
+        const auto id = joystick.id();
         platform.pollEvents(devices);
-        auto* joystick = SDL_OpenJoystick(id);
-        RB_REQUIRE(joystick && devices.isConnected(id), "Discover analog controller");
+        RB_REQUIRE(devices.isConnected(id), "Discover analog controller");
         NesAdapter nes;
         MappingWizard wizard;
         wizard.begin(nes, *devices.findIdentity(id), MappingProfile::createDefaultForConsole(ConsoleId::Nes), false, true);
         for (int step = 0; step < 8; ++step) RB_REQUIRE(wizard.skipCurrent(), "Keep digital buttons before analog steps");
-        auto move = [&](int axis, Sint16 value) {
-            RB_REQUIRE(SDL_SetJoystickVirtualAxis(joystick, axis, value), "Move virtual stick");
-            SDL_UpdateJoysticks();
+        auto move = [&](int axis, std::int16_t value) {
+            joystick.axis(axis, value);
             const auto frame = platform.pollEvents(devices);
             for (const auto& event : frame.wizardEvents) wizard.handleEvent(event);
         };
@@ -1625,30 +1614,29 @@ void testSdlAnalogStickCenterRelease() {
         for (int direction = 0; direction < 4; ++direction) {
             RB_REQUIRE(wizard.currentAction()->id == actions[direction], "Analog prompts remain in sequence");
             const int axis = direction < 2 ? 1 : 0;
-            const Sint16 sign = direction % 2 == 0 ? -1 : 1;
-            move(axis, static_cast<Sint16>(sign * 30000));
+            const std::int16_t sign = direction % 2 == 0 ? -1 : 1;
+            move(axis, static_cast<std::int16_t>(sign * 30000));
             RB_REQUIRE(wizard.state() == WizardState::HoldingInput, "Full movement begins hold");
             wizard.tick(MappingWizard::Clock::now() + std::chrono::seconds(2));
             RB_REQUIRE(wizard.state() == WizardState::WaitingForRelease, "Completed movement hold waits for neutral");
-            move(axis, static_cast<Sint16>(sign * 15000));
+            move(axis, static_cast<std::int16_t>(sign * 15000));
             RB_REQUIRE(wizard.state() == WizardState::WaitingForRelease && wizard.currentStepIndex() == static_cast<std::size_t>(9 + direction),
                 "Partial return cannot advance to the next direction");
-            move(axis, static_cast<Sint16>(-sign * 1000));
+            move(axis, static_cast<std::int16_t>(-sign * 1000));
             RB_REQUIRE(wizard.state() == WizardState::WaitingForInput && wizard.currentStepIndex() == static_cast<std::size_t>(9 + direction),
-                "Opposite-sign SDL center event releases exactly one captured direction");
+                "Opposite-sign center event releases exactly one captured direction");
         }
         RB_REQUIRE(wizard.currentAction()->id == ActionId::Select, "All four stick directions finish before Select");
         wizard.skipCurrent();
         wizard.skipCurrent();
-        RB_REQUIRE(wizard.confirm(), "Analog configuration can finish after actual SDL center events");
-        SDL_CloseJoystick(joystick);
-        SDL_DetachVirtualJoystick(id);
+        RB_REQUIRE(wizard.confirm(), "Analog configuration can finish after actual center events");
+        joystick.disconnect();
         platform.pollEvents(devices);
     }
     platform.shutdown();
 }
 
-void testAnalogWizardReviewConfirmation() {
+void testControllerMappingAutoSave() {
     using namespace retroblast::input;
     const auto root = std::filesystem::temp_directory_path() / "retroblast_analog_confirmation";
     std::filesystem::remove_all(root);
@@ -1684,13 +1672,17 @@ void testAnalogWizardReviewConfirmation() {
             other.runtimeId = 702;
             other.individualDeviceKey = "new_during_hold";
             app.dispatchDeviceConnected(other);
-            RB_REQUIRE(app.currentScreen() == TvScreen::NavigationSetup, "New controller interrupts a completed hold awaiting release");
+            RB_REQUIRE(settledScreen(app) == TvScreen::NavigationSetup, "New controller interrupts a completed hold awaiting release");
             app.dispatchControllerInputBatch({{701, PhysicalControl::fromButton(key), false, 0}}, {});
             app.dispatchUiEvent({UiCommand::Back, 0, true});
-            RB_REQUIRE(app.currentScreen() == TvScreen::ControlsWizard && !app.mappingWizard().awaitingRelease(),
+            RB_REQUIRE(settledScreen(app) == TvScreen::ControlsWizard && !app.mappingWizard().awaitingRelease(),
                 "Release during navigation setup unlocks the interrupted mapping step");
         }
-        app.dispatchControllerInputBatch({{701, PhysicalControl::fromButton(key), false, 0}}, {});
+        const bool finishing = app.mappingWizard().state() == WizardState::Review;
+        if (finishing) RB_REQUIRE(settledScreen(app) == TvScreen::ControlsWizard && app.mappingWizard().awaitingRelease(),
+            "Completed hold waits for release before saving");
+        app.dispatchControllerInputBatch({{701, PhysicalControl::fromButton(key), false, 0}},
+            finishing ? std::vector<PlatformUiEvent>{{UiCommand::Back, 701, false}, {UiCommand::Select, 701, false}} : std::vector<PlatformUiEvent>{});
     };
     auto move = [&](PhysicalAxis axis, bool positive) {
         app.dispatchControllerInputBatch({{701, PhysicalControl::fromAxis(axis, positive), true, 1}}, {});
@@ -1699,16 +1691,16 @@ void testAnalogWizardReviewConfirmation() {
     };
     for (int confirmation = 0; confirmation < 4; ++confirmation) {
         ui(UiCommand::Select); // Controller setup page (or start the selected buttons section).
-        if (app.currentScreen() == TvScreen::ControllerSetup) {
+        if (settledScreen(app) == TvScreen::ControllerSetup) {
             ui(UiCommand::Left);
             ui(UiCommand::Select);
         }
-        RB_REQUIRE(app.currentScreen() == TvScreen::ControlsWizard, "Begin full mapping sequence");
+        RB_REQUIRE(settledScreen(app) == TvScreen::ControlsWizard, "Begin full mapping sequence");
         for (auto reserved : {PhysicalButton::Guide}) {
             app.dispatchControllerInputBatch({{701, PhysicalControl::fromButton(reserved), true, 1}}, {{UiCommand::Menu, 701, false}});
             app.updateControllerMapping(MappingWizard::Clock::now() + std::chrono::seconds(2));
             app.dispatchControllerInputBatch({{701, PhysicalControl::fromButton(reserved), false, 0}}, {});
-            RB_REQUIRE(app.currentScreen() == TvScreen::ControlsWizard && app.mappingWizard().currentStepIndex() == 0 &&
+            RB_REQUIRE(settledScreen(app) == TvScreen::ControlsWizard && app.mappingWizard().currentStepIndex() == 0 &&
                 app.mappingWizard().lastStatusMessage().find("Reserved") != std::string::npos,
                 "The single-button hotkey cannot be mapped or cancel the wizard");
         }
@@ -1718,28 +1710,14 @@ void testAnalogWizardReviewConfirmation() {
         RB_REQUIRE(app.mappingWizard().currentAction()->id == ActionId::Select, "Select follows buttons without analog steps");
         button(confirmation == 3 ? PhysicalButton::West : PhysicalButton::LeftStick, UiCommand::Back);
         button(PhysicalButton::RightStick);
-        RB_REQUIRE(app.mappingWizard().state() == WizardState::Review, "Final Start release reaches review");
-        app.renderSingleFrame();
-        app.dispatchControllerInputBatch({{702, PhysicalControl::fromButton(PhysicalButton::Touchpad), true, 1}}, {{UiCommand::Select, 702, false}});
-        RB_REQUIRE(app.mappingWizard().state() == WizardState::Review, "Another controller cannot confirm mapping");
-        if (confirmation == 0) {
-            // A queued Back command must not escape to the parent after saving.
-            app.dispatchControllerInputBatch({{701, PhysicalControl::fromButton(PhysicalButton::LeftStick), true, 1},
-                {701, PhysicalControl::fromButton(PhysicalButton::LeftStick), false, 0}}, {{UiCommand::Back, 701, false}});
-        } else if (confirmation == 2) {
-            app.dispatchUiEvent({UiCommand::Select, 0, true}); // Keyboard Enter fallback.
-        } else {
-            app.dispatchControllerInputBatch({{701, PhysicalControl::fromButton(PhysicalButton::Touchpad), true, 1},
-                {701, PhysicalControl::fromButton(PhysicalButton::Touchpad), false, 0}}, {{UiCommand::Select, 701, false}});
-            if (confirmation == 3) {
-                RB_REQUIRE(app.currentScreen() == TvScreen::ControlsWizard && app.mappingWizard().currentAction()->id == ActionId::B,
-                    "A missing required binding opens a focused repair step instead of ignoring confirmation");
-                button(PhysicalButton::RightShoulder);
-                RB_REQUIRE(app.mappingWizard().state() == WizardState::Review, "Repair returns to review");
-                app.dispatchControllerInputBatch({{701, PhysicalControl::fromButton(PhysicalButton::Touchpad), true, 1}}, {{UiCommand::Select, 701, false}});
-            }
+        if (confirmation == 3) {
+            RB_REQUIRE(settledScreen(app) == TvScreen::ControlsWizard && app.mappingWizard().currentAction()->id == ActionId::B,
+                "A missing required binding opens a repair step automatically");
+            button(PhysicalButton::RightShoulder);
         }
-        RB_REQUIRE(app.currentScreen() == TvScreen::ControllerSetup, "Button confirmation returns to the same two-section page");
+        RB_REQUIRE(settledScreen(app) == TvScreen::ControllerSetup && app.mappingWizard().state() == WizardState::Confirmed,
+            "Final release saves buttons and exits automatically without an approval press");
+        app.renderSingleFrame();
         const auto buttonsSaved = store.loadProfiles();
         ui(UiCommand::Right); // Analog section.
         ui(UiCommand::Select);
@@ -1748,9 +1726,8 @@ void testAnalogWizardReviewConfirmation() {
         move(PhysicalAxis::LeftY, true);
         move(PhysicalAxis::LeftX, false);
         move(PhysicalAxis::LeftX, true);
-        RB_REQUIRE(app.mappingWizard().state() == WizardState::Review, "Stick release reaches its own review");
-        app.dispatchUiEvent({UiCommand::Select, 0, true});
-        RB_REQUIRE(app.currentScreen() == TvScreen::ControllerSetup && store.loadProfiles()[0].bindingFor(ActionId::Select) ==
+        RB_REQUIRE(app.mappingWizard().state() == WizardState::Confirmed, "Final stick release saves automatically");
+        RB_REQUIRE(settledScreen(app) == TvScreen::ControllerSetup && store.loadProfiles()[0].bindingFor(ActionId::Select) ==
             buttonsSaved[0].bindingFor(ActionId::Select), "Analog confirmation preserves button mappings");
         ui(UiCommand::Left); // Next iteration configures buttons again.
         const auto saved = store.loadProfiles();
@@ -1786,7 +1763,7 @@ void testZipLaunchAndSourceOnlyRomReads() {
         TvFrontendApp app;
         std::string error;
         RB_REQUIRE(app.initialize(options, &error), "Initialize zipped launch: " + error);
-        RB_REQUIRE(app.currentScreen() == TvScreen::Playing && runningCore(app),
+        RB_REQUIRE(settledScreen(app) == TvScreen::Playing && runningCore(app),
             "Real bundled FCEUmm launches a compressed ROM from memory");
         const auto game = app.libraryIndex().gamesForConsole(ConsoleId::Nes)[0];
         RB_REQUIRE(game.identity.archiveMember == "inside/Single.nes" && game.identity.filePath == root / "Single.zip",
@@ -1799,7 +1776,7 @@ void testZipLaunchAndSourceOnlyRomReads() {
         TvFrontendApp app;
         std::string error;
         RB_REQUIRE(app.initialize(options, &error), "Initialize multi-ROM launch: " + error);
-        RB_REQUIRE(app.currentScreen() == TvScreen::ArchiveGames, "ZIP with multiple games opens highlighted game picker");
+        RB_REQUIRE(settledScreen(app) == TvScreen::ArchiveGames, "ZIP with multiple games opens highlighted game picker");
         retroblast::input::DeviceIdentity pad;
         pad.runtimeId = 991;
         pad.controllerTypeKey = "zip_pad";
@@ -1808,9 +1785,9 @@ void testZipLaunchAndSourceOnlyRomReads() {
         app.renderSingleFrame();
         app.dispatchUiEvent({UiCommand::Down, 0, true}); // B.nes.
         app.dispatchUiEvent({UiCommand::Select, 0, true});
-        RB_REQUIRE(app.currentScreen() == TvScreen::AssignControllers, "Selected ZIP game reaches controller assignment");
+        RB_REQUIRE(settledScreen(app) == TvScreen::AssignControllers, "Selected ZIP game reaches controller assignment");
         app.dispatchUiEvent({UiCommand::Select, 0, true});
-        RB_REQUIRE(app.currentScreen() == TvScreen::Playing && runningCore(app),
+        RB_REQUIRE(settledScreen(app) == TvScreen::Playing && runningCore(app),
             "Selected collection member loads into real core");
         bool selected = false;
         for (const auto& game : app.libraryIndex().gamesForConsole(ConsoleId::Nes))
@@ -1847,10 +1824,10 @@ void testZipLaunchAndSourceOnlyRomReads() {
             app.browserController()->activateFileRow(row);
         };
         open("RemoteQuest.nes");
-        RB_REQUIRE(app.currentScreen() == TvScreen::AssignControllers && backend->readCount == 1,
+        RB_REQUIRE(settledScreen(app) == TvScreen::AssignControllers && backend->readCount == 1,
             "Selecting remote ROM reads it exactly once");
         app.dispatchUiEvent({UiCommand::Select, 0, true});
-        RB_REQUIRE(app.currentScreen() == TvScreen::Playing && runningCore(app) && backend->readCount == 1,
+        RB_REQUIRE(settledScreen(app) == TvScreen::Playing && runningCore(app) && backend->readCount == 1,
             "Core launches from already-read bytes without materialization or a second download");
         app.dispatchUiEvent({UiCommand::Menu, 0, true});
         for (int i = 0; i < 5; ++i) app.dispatchUiEvent({UiCommand::Down, 0, true});
@@ -1858,10 +1835,11 @@ void testZipLaunchAndSourceOnlyRomReads() {
         app.openFileBrowser(ConsoleId::Nes, "fceumm");
         app.browserController()->openUri(uri);
         open("Collection.zip");
-        RB_REQUIRE(app.currentScreen() == TvScreen::ArchiveGames && backend->readCount == 2, "Remote ZIP downloaded once for selection");
+        RB_REQUIRE(settledScreen(app) == TvScreen::ArchiveGames && backend->readCount == 2, "Remote ZIP downloaded once for selection");
         app.dispatchUiEvent({UiCommand::Select, 0, true});
+        waitForLoading(app);
         app.dispatchUiEvent({UiCommand::Select, 0, true});
-        RB_REQUIRE(app.currentScreen() == TvScreen::Playing && runningCore(app) && backend->readCount == 2,
+        RB_REQUIRE(settledScreen(app) == TvScreen::Playing && runningCore(app) && backend->readCount == 2,
             "Remote ZIP selection, identity and core launch share one download");
         RB_REQUIRE(std::filesystem::is_empty(root / "data" / "roms" / "nes"), "Remote plain and ZIP launches keep ROM storage empty");
         app.shutdown();
@@ -1894,7 +1872,7 @@ void testNavigationFaceButtonsWithCaptureMenuHotkey() {
     ui(UiCommand::Down); // Configure Controller.
     ui(UiCommand::Select);
     ui(UiCommand::Select); // No optional analog movement.
-    RB_REQUIRE(app.currentScreen() == TvScreen::ControlsWizard, "Open controller mapping with shared face buttons");
+    RB_REQUIRE(settledScreen(app) == TvScreen::ControlsWizard, "Open controller mapping with shared face buttons");
     RB_REQUIRE(app.mappingWizard().workingProfile().bindingFor(ActionId::B) == PhysicalControl::fromButton(PhysicalButton::West) &&
         app.mappingWizard().workingProfile().bindingFor(ActionId::A) == PhysicalControl::fromButton(PhysicalButton::South),
         "Navigation OK/Back do not erase existing game A/B bindings");
@@ -1909,16 +1887,15 @@ void testNavigationFaceButtonsWithCaptureMenuHotkey() {
     RB_REQUIRE(app.mappingWizard().currentAction()->id == ActionId::B && app.mappingWizard().lastStatusMessage().find("in-game menu shortcut") != std::string::npos,
         "Only the actual touchpad/Capture hotkey is reserved");
     hold(PhysicalButton::West, UiCommand::Select);
-    RB_REQUIRE(app.currentScreen() == TvScreen::ControlsWizard && app.mappingWizard().currentAction()->id == ActionId::A,
+    RB_REQUIRE(settledScreen(app) == TvScreen::ControlsWizard && app.mappingWizard().currentAction()->id == ActionId::A,
         "The navigation OK button can be captured without confirming or leaving the wizard");
     hold(PhysicalButton::South, UiCommand::Back);
-    RB_REQUIRE(app.currentScreen() == TvScreen::ControlsWizard && app.mappingWizard().currentStepIndex() == 6,
+    RB_REQUIRE(settledScreen(app) == TvScreen::ControlsWizard && app.mappingWizard().currentStepIndex() == 6,
         "The navigation Back button can be captured without canceling the wizard");
     for (int i = 0; i < 4; ++i) app.dispatchUiEvent({UiCommand::Right, 0, true});
-    RB_REQUIRE(app.mappingWizard().state() == WizardState::Review, "Complete the remaining mappings");
-    app.dispatchControllerInputBatch({{891, PhysicalControl::fromButton(PhysicalButton::West), true, 1}}, {{UiCommand::Select, 891, false}});
+    RB_REQUIRE(app.mappingWizard().state() == WizardState::Confirmed, "Skipping valid existing mappings saves automatically");
     const auto saved = store.loadProfiles();
-    RB_REQUIRE(app.currentScreen() == TvScreen::ControllerSetup && saved.size() == 1 &&
+    RB_REQUIRE(settledScreen(app) == TvScreen::ControllerSetup && saved.size() == 1 &&
         saved[0].bindingFor(ActionId::B) == PhysicalControl::fromButton(PhysicalButton::West) &&
         saved[0].bindingFor(ActionId::A) == PhysicalControl::fromButton(PhysicalButton::South),
         "Face-button mappings persist and the final confirmation does not activate the parent menu");
@@ -1962,23 +1939,24 @@ void testPauseAnalogDpadAvailabilityAndPerControllerPersistence() {
         app.dispatchDeviceConnected(first);
         app.dispatchDeviceConnected(second);
         for (const auto& device : {first, second}) {
-            for (const auto button : {PhysicalButton::South, PhysicalButton::East, PhysicalButton::Guide}) {
+            for (const auto button : {PhysicalButton::South, PhysicalButton::East, PhysicalButton::DPadUp, PhysicalButton::DPadDown,
+                PhysicalButton::DPadLeft, PhysicalButton::DPadRight, PhysicalButton::Guide}) {
                 app.dispatchControllerEvent({device.runtimeId, PhysicalControl::fromButton(button), true, 1});
                 app.updateControllerMapping(MappingWizard::Clock::now() + std::chrono::seconds(2));
                 app.dispatchControllerEvent({device.runtimeId, PhysicalControl::fromButton(button), false, 0});
             }
         }
-        RB_REQUIRE(app.currentScreen() == TvScreen::AssignControllers, "Navigation setup opens player assignment");
+        RB_REQUIRE(settledScreen(app) == TvScreen::AssignControllers, "Navigation setup opens player assignment");
         app.dispatchUiEvent({UiCommand::Left, first.runtimeId, false});
         if (scenario != 2) app.dispatchUiEvent({UiCommand::Right, second.runtimeId, false});
         app.dispatchUiEvent({UiCommand::Select, first.runtimeId, false});
-        RB_REQUIRE(app.currentScreen() == TvScreen::PauseMenu, "Player assignment returns to paused game");
+        RB_REQUIRE(settledScreen(app) == TvScreen::PauseMenu, "Player assignment returns to paused game");
         auto send = [&](UiCommand command) { app.dispatchUiEvent({command, 0, true}); };
         app.renderSingleFrame();
         for (int i = 0; i < 5; ++i) send(UiCommand::Down);
         if (scenario != 0) {
             send(UiCommand::Select);
-            RB_REQUIRE(app.currentScreen() == TvScreen::ConsoleLibrary,
+            RB_REQUIRE(settledScreen(app) == TvScreen::ConsoleLibrary,
                 "Incomplete or unassigned stick mappings add no pause option; Close remains sixth");
             RB_REQUIRE(store.loadProfiles().size() == 1, "Hidden option cannot create an accidental controller override");
         } else {
@@ -1986,26 +1964,29 @@ void testPauseAnalogDpadAvailabilityAndPerControllerPersistence() {
             auto reload = [&]() { ProfileStoreMemory profiles; profiles.replaceAll(store.loadProfiles()); return profiles; };
             send(UiCommand::Left);
             auto profiles = reload();
-            RB_REQUIRE(!profiles.resolve(ConsoleId::Nes, first).analogDpadEnabled && profiles.resolve(ConsoleId::Nes, second).analogDpadEnabled,
+            RB_REQUIRE(!profiles.resolve(ConsoleId::Nes, first).analogDpadEnabled && !profiles.resolve(ConsoleId::Nes, first).analogEnabled &&
+                profiles.resolve(ConsoleId::Nes, second).analogDpadEnabled && profiles.resolve(ConsoleId::Nes, second).analogEnabled,
                 "Player 1 opt-out persists without changing an identical Player 2 controller");
             RB_REQUIRE(profiles.resolve(ConsoleId::Nes, first).bindings == saved.bindings,
                 "Switching off keeps all saved stick and gameplay bindings");
             send(UiCommand::Right);
-            RB_REQUIRE(reload().resolve(ConsoleId::Nes, first).analogDpadEnabled, "Right explicitly enables the stick");
+            RB_REQUIRE(reload().resolve(ConsoleId::Nes, first).analogDpadEnabled && reload().resolve(ConsoleId::Nes, first).analogEnabled,
+                "Right explicitly enables analog gameplay");
             send(UiCommand::Select);
-            RB_REQUIRE(!reload().resolve(ConsoleId::Nes, first).analogDpadEnabled, "OK toggles the setting");
+            RB_REQUIRE(!reload().resolve(ConsoleId::Nes, first).analogDpadEnabled && !reload().resolve(ConsoleId::Nes, first).analogEnabled,
+                "OK disables analog gameplay");
             send(UiCommand::Down);
             send(UiCommand::Select);
             profiles = reload();
             RB_REQUIRE(!profiles.resolve(ConsoleId::Nes, first).analogDpadEnabled && !profiles.resolve(ConsoleId::Nes, second).analogDpadEnabled,
                 "Second player's row controls only their own saved preference");
-            RB_REQUIRE(app.currentScreen() == TvScreen::PauseMenu && app.emulationHost().emulatedFrameCount() == frame,
+            RB_REQUIRE(settledScreen(app) == TvScreen::PauseMenu && app.emulationHost().emulatedFrameCount() == frame,
                 "Changing preferences keeps gameplay paused");
             app.renderSingleFrame();
             send(UiCommand::Back);
-            RB_REQUIRE(app.currentScreen() == TvScreen::Playing, "Back still resumes directly after changing analog navigation");
+            RB_REQUIRE(settledScreen(app) == TvScreen::Playing, "Back still resumes directly after changing analog navigation");
             send(UiCommand::Menu); send(UiCommand::Up); send(UiCommand::Select);
-            RB_REQUIRE(app.currentScreen() == TvScreen::ConsoleLibrary, "Close remains last with analog rows present");
+            RB_REQUIRE(settledScreen(app) == TvScreen::ConsoleLibrary, "Close remains last with analog rows present");
         }
         app.shutdown();
         std::filesystem::remove_all(root);
@@ -2014,7 +1995,15 @@ void testPauseAnalogDpadAvailabilityAndPerControllerPersistence() {
 
 void testTwoSectionControllerPageAndIndependentWizards() {
     using namespace retroblast::input;
-    for (const auto [console, index] : {std::pair{ConsoleId::Nes, 0}, std::pair{ConsoleId::PlayStation, 4}, std::pair{ConsoleId::N64, 3}}) {
+    const float partial = ControllerDiagram::advanceTilt(0, 0.1f, ConsoleId::Snes, ActionId::L);
+    RB_REQUIRE(partial > 0 && partial < 1, "Shoulder view animates instead of snapping");
+    RB_REQUIRE(ControllerDiagram::advanceTilt(partial, 0.2f, ConsoleId::PlayStation, ActionId::R2) == 1,
+               "Consecutive shoulder prompts continue the rotation");
+    RB_REQUIRE(ControllerDiagram::advanceTilt(1, 0.25f, ConsoleId::Gba, ActionId::Start) == 0 &&
+               ControllerDiagram::advanceTilt(0, 0.25f, ConsoleId::Genesis, ActionId::R) == 0,
+               "Face buttons return to front; Genesis C is not a shoulder");
+    for (const auto [console, index] : {std::pair{ConsoleId::Nes, 0}, std::pair{ConsoleId::Snes, 1},
+        std::pair{ConsoleId::Genesis, 2}, std::pair{ConsoleId::PlayStation, 4}, std::pair{ConsoleId::N64, 3}, std::pair{ConsoleId::Gba, 5}}) {
         const auto root = std::filesystem::temp_directory_path() / (std::string("retroblast_controller_sections_") + consoleKey(console));
         std::filesystem::remove_all(root);
         auto layout = StorageLayout::fromSingleRoot(root);
@@ -2037,40 +2026,35 @@ void testTwoSectionControllerPageAndIndependentWizards() {
             const auto* directory = std::getenv("RETROBLAST_CAPTURE_CONTROLLER_UI");
             if (!directory) return;
             std::filesystem::create_directories(directory);
-            int count = 0;
-            auto** windows = SDL_GetWindows(&count);
-            RB_REQUIRE(windows && count == 1, "Capture the controller page window");
-            auto* renderer = SDL_GetRenderer(windows[0]);
-            SDL_free(windows);
-            auto* pixels = SDL_RenderReadPixels(renderer, nullptr);
-            RB_REQUIRE(pixels != nullptr, "Read controller page pixels");
             const auto image = std::filesystem::path(directory) / (std::string(consoleKey(console)) + "_" + name + ".bmp");
-            RB_REQUIRE(SDL_SaveBMP(pixels, image.c_str()), "Save controller page preview");
-            SDL_DestroySurface(pixels);
+            kit2d::testing::saveFrame(image.string().c_str());
         };
         for (int i = 0; i < index; ++i) ui(UiCommand::Down);
         ui(UiCommand::Select); ui(UiCommand::Down); ui(UiCommand::Select);
-        RB_REQUIRE(app.currentScreen() == TvScreen::ControllerSetup, "Open the shared two-section page");
+        RB_REQUIRE(settledScreen(app) == TvScreen::ControllerSetup, "Open the shared two-section page");
         capture("overview");
         ui(UiCommand::Select);
         RB_REQUIRE(app.mappingWizard().section() == MappingSection::Buttons && std::none_of(app.mappingWizard().actions().begin(), app.mappingWizard().actions().end(),
             [](const auto& action) { return action.isAnalog || action.id == ActionId::L3 || action.id == ActionId::R3; }),
             "Upper wizard contains no stick movement or stick clicks");
         app.dispatchUiEvent({UiCommand::Back, 0, true});
-        RB_REQUIRE(app.currentScreen() == TvScreen::ControllerSetup, "Cancel buttons returns to the shared page");
+        RB_REQUIRE(settledScreen(app) == TvScreen::ControllerSetup, "Cancel buttons returns to the shared page");
         ui(UiCommand::Down); ui(UiCommand::Select);
         RB_REQUIRE(app.mappingWizard().section() == MappingSection::Analog && app.mappingWizard().currentAction()->id == ActionId::AnalogUp,
             "Lower wizard starts separately at stick Up");
+        RB_REQUIRE(app.mappingWizard().totalSteps() == (console == ConsoleId::PlayStation ? 8 : 4) &&
+            std::all_of(app.mappingWizard().actions().begin(), app.mappingWizard().actions().end(), [](const auto& action) { return action.isAnalog; }),
+            "Analog setup finishes after directions without L3/R3 prompts");
         app.dispatchControllerEvent({pad.runtimeId, PhysicalControl::fromAxis(PhysicalAxis::LeftY, false), true, 1});
         app.updateControllerMapping(MappingWizard::Clock::now() + std::chrono::seconds(2));
         app.dispatchControllerEvent({pad.runtimeId, PhysicalControl::fromAxis(PhysicalAxis::LeftY, false), false, 0});
         app.dispatchUiEvent({UiCommand::Back, 0, true});
-        RB_REQUIRE(app.currentScreen() == TvScreen::ControllerSetup && store.loadProfiles().empty(),
+        RB_REQUIRE(settledScreen(app) == TvScreen::ControllerSetup && store.loadProfiles().empty(),
             "Cancelling a partially completed analog wizard keeps the saved controller unchanged");
         ui(UiCommand::Select);
         capture("analog");
         const auto originalButtons = app.mappingWizard().originalProfile();
-        while (app.mappingWizard().state() != WizardState::Review) {
+        while (settledScreen(app) == TvScreen::ControlsWizard) {
             const auto action = *app.mappingWizard().currentAction();
             PhysicalControl control;
             if (action.isAnalog) {
@@ -2083,46 +2067,529 @@ void testTwoSectionControllerPageAndIndependentWizards() {
             app.updateControllerMapping(MappingWizard::Clock::now() + std::chrono::seconds(2));
             app.dispatchControllerEvent({pad.runtimeId, control, false, 0});
         }
-        app.dispatchUiEvent({UiCommand::Select, 0, true});
-        RB_REQUIRE(app.currentScreen() == TvScreen::ControllerSetup, "Saving sticks returns to the same page");
+        RB_REQUIRE(settledScreen(app) == TvScreen::ControllerSetup && app.mappingWizard().state() == WizardState::Confirmed,
+            "Saving sticks returns automatically to the same page");
         const auto analogSaved = store.loadProfiles().front();
         RB_REQUIRE(analogSaved.bindingFor(ActionId::A) == originalButtons.bindingFor(ActionId::A) && analogSaved.hasAnalogDpadBindings(),
             "Analog-only save preserves button inputs and persists the stick");
+        if (isGameBoyFamily(console)) {
+            for (const auto model : kGameBoyConsoles) {
+                const auto saved = store.loadProfiles();
+                const auto found = std::find_if(saved.begin(), saved.end(), [&](const auto& profile) { return profile.console == model; });
+                RB_REQUIRE(found != saved.end() && found->bindingFor(ActionId::AnalogUp) == analogSaved.bindingFor(ActionId::AnalogUp),
+                    "Shared stick setup applies to GB, GBC and GBA");
+            }
+        }
         ui(UiCommand::Up); ui(UiCommand::Select);
         capture("buttons");
-        while (app.mappingWizard().state() != WizardState::Review) app.dispatchUiEvent({UiCommand::Right, 0, true});
-        app.dispatchUiEvent({UiCommand::Select, 0, true});
+        while (settledScreen(app) == TvScreen::ControlsWizard) {
+            const auto action = app.mappingWizard().currentAction();
+            if (action && (action->id == ActionId::R || action->id == ActionId::L2)) {
+                app.updateControllerMapping(MappingWizard::Clock::now(), 0.25f);
+                capture(action->displayName);
+            }
+            app.dispatchUiEvent({UiCommand::Right, 0, true});
+        }
         const auto buttonsSaved = store.loadProfiles().front();
-        RB_REQUIRE(app.currentScreen() == TvScreen::ControllerSetup && buttonsSaved.bindingFor(ActionId::AnalogUp) == analogSaved.bindingFor(ActionId::AnalogUp) &&
+        RB_REQUIRE(settledScreen(app) == TvScreen::ControllerSetup && buttonsSaved.bindingFor(ActionId::AnalogUp) == analogSaved.bindingFor(ActionId::AnalogUp) &&
             buttonsSaved.bindingFor(ActionId::RightAnalogUp) == analogSaved.bindingFor(ActionId::RightAnalogUp), "Saving buttons preserves both analog sticks");
         if (console == ConsoleId::PlayStation) {
-            int count = 0;
-            auto** windows = SDL_GetWindows(&count);
-            RB_REQUIRE(windows && count == 1 && SDL_SetWindowSize(windows[0], 1920, 1080), "Resize the two-section page to 1080p");
+            app.updateControllerMapping(MappingWizard::Clock::now(), 0.25f);
+            kit2d::testing::resizeWindow(1920, 1080);
             capture("1080p");
-            RB_REQUIRE(SDL_SetWindowSize(windows[0], 1280, 720), "Restore the controller page size");
-            SDL_free(windows);
+            kit2d::testing::resizeWindow(1280, 720);
         }
         app.shutdown();
         std::filesystem::remove_all(root);
     }
 }
 
+void testUnifiedGameBoyMenu() {
+    using namespace retroblast::storage;
+    const auto root = std::filesystem::temp_directory_path() / "retroblast_gameboy_family_menu";
+    std::filesystem::remove_all(root);
+    const auto layout = StorageLayout::fromSingleRoot(root / "data");
+    RB_REQUIRE(layout.ensureDirectories(), "Prepare handheld storage");
+    CoreStorageConfig config(layout);
+    const std::vector<std::uint8_t> gb(16384, 11), gbc(16384, 12), gba(32768, 13);
+    struct Model { ConsoleId console; const char* core; const char* file; const std::vector<std::uint8_t>* bytes; };
+    const Model models[] {{ConsoleId::GameBoy,"mgba-gb","A.gb",&gb},
+        {ConsoleId::GameBoyColor,"mgba-gbc","B.GBC",&gbc}, {ConsoleId::Gba,"mgba","C.gba",&gba}};
+    for (const auto& model : models) {
+        const auto dir = root / model.core;
+        std::filesystem::create_directories(dir);
+        RB_REQUIRE(writeFileAtomic(dir / model.file, model.bytes->data(), model.bytes->size()), "Write original handheld fixture");
+        config.setCoreRomsFolder(model.core, dir.string());
+    }
+    RB_REQUIRE(config.save(), "Persist separate existing handheld folders");
+    const auto gbId = sha256Hex(gb).substr(0,16);
+    SaveManager saves(layout);
+    RB_REQUIRE(saves.writeBatterySave(ConsoleId::GameBoy, gbId, {7,8,9}), "Preserve a previous GB save");
+    LaunchOptions options;
+    options.dataDirOverride = layout.persistentRoot; options.hidden = true; options.headlessFrames = 1;
+    TvFrontendApp app;
+    std::string error;
+    RB_REQUIRE(app.initialize(options, &error), "Initialize combined handheld menu: " + error);
+    auto ui = [&](UiCommand command) { app.dispatchUiEvent({command,0,true}); };
+    for (int i=0;i<6;++i) ui(UiCommand::Down);
+    ui(UiCommand::Select);
+    RB_REQUIRE(settledScreen(app)==TvScreen::NavigationSetup, "Only six console entries precede navigation settings");
+    ui(UiCommand::Back); ui(UiCommand::Down);
+    for (int i=0;i<5;++i) ui(UiCommand::Down);
+    ui(UiCommand::Select);
+    RB_REQUIRE(app.selectedConsole()==ConsoleId::Gba && settledScreen(app)==TvScreen::ConsoleMenu, "One Game Boy menu uses the full GBA control layout");
+    for (int i=0;i<3;++i) ui(UiCommand::Down);
+    ui(UiCommand::Select); ui(UiCommand::Right);
+    for (const auto console : kGameBoyConsoles)
+        RB_REQUIRE(app.emulatorSettings().saveLimit(console)==21, "New save-history settings apply to the whole handheld family");
+    ui(UiCommand::Back); ui(UiCommand::Up); ui(UiCommand::Select); ui(UiCommand::Right);
+    std::string sharedVideo;
+    RB_REQUIRE(readFileText(layout.profilesDir()/"video_mgba.rbcfg",sharedVideo), "Save common handheld video options");
+    for (const auto* core : {"mgba-gb","mgba-gbc"}) {
+        std::string video;
+        RB_REQUIRE(readFileText(layout.profilesDir()/(std::string("video_")+core+".rbcfg"),video) && video==sharedVideo,
+            "Video options apply to all handheld core aliases");
+    }
+    ui(UiCommand::Back); ui(UiCommand::Up); ui(UiCommand::Up);
+    ui(UiCommand::Select);
+    RB_REQUIRE(settledScreen(app)==TvScreen::ConsoleGames, "Open the combined game list");
+    for (const auto& model : models) {
+        RB_REQUIRE(app.libraryIndex().gamesForConsole(model.console).size()==1, "Existing model library remains indexed");
+        RB_REQUIRE(app.coreStorageConfig().coreRomsFolder(model.core)==config.coreRomsFolder(model.core), "Existing source folders are retained");
+    }
+    for (int i=0;i<3;++i) ui(UiCommand::Down);
+    ui(UiCommand::Select);
+    RB_REQUIRE(settledScreen(app)==TvScreen::FileBrowser, "Three different models share the same ROM list before its Browse row");
+    const auto& filter=app.browserController()->fileFilter();
+    RB_REQUIRE(filter.matches("game.gb") && filter.matches("game.GBC") && filter.matches("game.gba") &&
+        filter.matches("game.zip") && !filter.matches("game.nes"), "Browser accepts every handheld format and excludes unrelated ROMs");
+    ui(UiCommand::Back);
+    for (const auto& model : models) {
+        app.openFileBrowser(ConsoleId::Gba,"mgba");
+        RB_REQUIRE(app.browserController()->requestOpenFile(kitfs::Uri::fromLocalPath(root/model.core/model.file)), "Select handheld ROM");
+        RB_REQUIRE(settledScreen(app)==TvScreen::AssignControllers && app.selectedConsole()==model.console,
+            "Launch resolves the original model and its save location");
+        ui(UiCommand::Back);
+    }
+    RB_REQUIRE(saves.readBatterySave(ConsoleId::GameBoy,gbId)==std::vector<std::uint8_t>({7,8,9}), "Merged menu preserves old GB save data");
+    const auto mixed=root/"common";
+    std::filesystem::create_directories(mixed);
+    for (const auto& model : models)
+        RB_REQUIRE(writeFileAtomic(mixed/model.file,model.bytes->data(),model.bytes->size()), "Write mixed source directory");
+    const auto zip=retroblast::test::makeZip({{"First.gb",gb,false},{"Second.gbc",gbc,true},{"Third.gba",gba,true}});
+    RB_REQUIRE(writeFileAtomic(mixed/"Collection.zip",zip.data(),zip.size()), "Write mixed-model ZIP");
+    RB_REQUIRE(app.setCoreRomsFolderAndScan("mgba",mixed.string(),&error), "Select common GB/GBC/GBA source: "+error);
+    for (const auto& model : models)
+        RB_REQUIRE(app.coreStorageConfig().coreRomsFolder(model.core)==kitfs::Uri::fromLocalPath(mixed).toString(), "New source applies to all handheld filters");
+    app.openFileBrowser(ConsoleId::Gba,"mgba");
+    RB_REQUIRE(app.browserController()->requestOpenFile(kitfs::Uri::fromLocalPath(mixed/"Collection.zip")), "Open handheld ZIP");
+    RB_REQUIRE(settledScreen(app)==TvScreen::ArchiveGames, "Mixed-model ZIP opens one game picker");
+    for (const auto& model : models) {
+        const auto games=app.libraryIndex().gamesForConsole(model.console);
+        RB_REQUIRE(std::count_if(games.begin(),games.end(),[](const auto& game) { return !game.identity.archiveMember.empty(); })==1,
+            "ZIP members retain their own console identity");
+    }
+    ui(UiCommand::Down); ui(UiCommand::Select);
+    RB_REQUIRE(settledScreen(app)==TvScreen::AssignControllers && app.selectedConsole()==ConsoleId::GameBoyColor,
+        "A GBC member launched from the merged ZIP keeps GBC controller/save settings");
+    app.shutdown();
+    std::filesystem::remove_all(root);
+}
+
+void testAcceleratedN64LaunchAndPresentation() {
+    const auto root = std::filesystem::temp_directory_path() /
+        ("retroblast_n64_gpu_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+    const auto rom = retroblast::test::makeN64FramebufferRom();
+    RB_REQUIRE(writeFileAtomic(root / "Homebrew.z64", rom.data(), rom.size()), "Write original N64 fixture");
+    LaunchOptions options;
+    options.dataDirOverride = root / "data";
+    options.initialRomPath = root / "Homebrew.z64";
+    options.hidden = true;
+    options.headlessFrames = 1;
+    {
+        TvFrontendApp app;
+        std::string error;
+        RB_REQUIRE(app.initialize(options, &error), "Initialize N64 GPU launch: " + error);
+        RB_REQUIRE(settledScreen(app) == TvScreen::Playing, "Next launches from the original ROM location");
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+        while (app.emulationHost().emulatedFrameCount() < 3 && std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        RB_REQUIRE(app.emulationHost().emulatedFrameCount() >= 3 && !app.emulationHost().isShutdownRequested(),
+                   "N64 runs on the background gameplay thread");
+        app.renderSingleFrame();
+        if (const auto* capture = std::getenv("RETROBLAST_CAPTURE_N64_UI"))
+            kit2d::testing::saveFrame(capture);
+        app.dispatchUiEvent({UiCommand::Menu,0,true});
+        RB_REQUIRE(app.currentScreen() == TvScreen::PauseMenu, "Pause after a hardware frame");
+        app.renderSingleFrame();
+        app.dispatchUiEvent({UiCommand::Back,0,true});
+        RB_REQUIRE(app.currentScreen() == TvScreen::Playing, "Resume hardware rendering after the UI overlay");
+        app.shutdown();
+    }
+    std::filesystem::remove_all(root);
+}
+
+void testResponsiveRomLoading() {
+    using namespace retroblast::input;
+    for (int mode=0;mode<3;++mode) {
+        const auto root=std::filesystem::temp_directory_path()/("retroblast_loading_"+std::to_string(mode));
+        std::filesystem::remove_all(root);
+        LaunchOptions options; options.dataDirOverride=root; options.hidden=true; options.headlessFrames=1;
+        TvFrontendApp app;
+        std::string error;
+        RB_REQUIRE(app.initialize(options,&error),"Initialize loading test: "+error);
+        auto backend=std::make_shared<ProtectedMockRemoteFtp>();
+        std::promise<void> release;
+        const auto gate=release.get_future().share();
+        std::atomic<bool> entered {false};
+        backend->beforeRead=[&,gate]() {
+            entered.store(true);
+            gate.wait_for(std::chrono::seconds(5));
+            if(mode==1) throw std::runtime_error("SIMULATED ROM READ FAILURE");
+        };
+        app.fileSystem().registerBackend("ftp",backend);
+        const auto endpoint=*kitfs::Uri::parse("ftp://nas.test/");
+        kitfs::Credentials creds; creds.username="retro"; creds.password="blast";
+        app.fileSystem().credentials().setForUri(endpoint,creds);
+        app.openFileBrowser(ConsoleId::Nes,"fceumm");
+        DeviceIdentity pad; pad.runtimeId=730; pad.controllerTypeKey="loading_pad"; pad.individualDeviceKey="loading_test";
+        app.deviceRegistry().registerDevice(pad);
+        const auto before=std::chrono::steady_clock::now();
+        RB_REQUIRE(app.browserController()->requestOpenFile(*kitfs::Uri::parse("ftp://nas.test/RemoteQuest.nes")),"Request slow ROM");
+        RB_REQUIRE(app.currentScreen()==TvScreen::Loading && app.isLoading() &&
+            std::chrono::steady_clock::now()-before<std::chrono::milliseconds(300),"Selecting a slow ROM returns immediately to a loading screen");
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::seconds(2);
+        while(!entered.load() && std::chrono::steady_clock::now()<deadline) std::this_thread::yield();
+        RB_REQUIRE(entered.load(),"ROM read runs on background worker");
+        const auto renderAt=std::chrono::steady_clock::now();
+        for(int i=0;i<4;++i) { app.updateLoading(); app.renderSingleFrame(); }
+        RB_REQUIRE(app.currentScreen()==TvScreen::Loading &&
+            std::chrono::steady_clock::now()-renderAt<std::chrono::milliseconds(300),"Loading screen keeps rendering while I/O is blocked");
+        if(mode==0) {
+            app.dispatchUiEvent({UiCommand::Back,0,true});
+            RB_REQUIRE(app.isLoading(),"Back accepts cancellation without blocking on the current read");
+        }
+        release.set_value();
+        waitForLoading(app);
+        if(mode<2) {
+            RB_REQUIRE(app.currentScreen()==TvScreen::ConsoleLibrary && app.libraryIndex().gamesForConsole(ConsoleId::Nes).empty(),
+                "Cancellation/read failure returns safely without committing a half-loaded game");
+            RB_REQUIRE(app.statusBanner().find(mode==0?"CANCELLED":"SIMULATED")!=std::string::npos,"Loading errors and cancellation are visible");
+        } else {
+            RB_REQUIRE(app.currentScreen()==TvScreen::AssignControllers,"Completed read proceeds to player assignment");
+            app.dispatchUiEvent({UiCommand::Left,pad.runtimeId,false});
+            app.dispatchUiEvent({UiCommand::Select,0,true});
+            RB_REQUIRE(app.currentScreen()==TvScreen::Loading,"Core initialization also uses the loading screen");
+            waitForLoading(app);
+            RB_REQUIRE(app.currentScreen()==TvScreen::Playing && backend->readCount==1,"Core starts from the prepared data without downloading it again");
+        }
+        app.shutdown(); std::filesystem::remove_all(root);
+    }
+}
+
+void testHeldMenuNavigation() {
+    MenuNavigationRepeat repeat;
+    const auto start = MenuNavigationRepeat::TimePoint{};
+    const PlatformUiEvent down {UiCommand::Down, 42, false};
+    const PlatformUiEvent up {UiCommand::Up, 42, false};
+    auto tick = [&](int milliseconds, const std::vector<PlatformUiEvent>& held,
+                    const std::vector<PlatformUiEvent>& presses = {}, bool enabled = true) {
+        return repeat.update(held, presses, start + std::chrono::milliseconds(milliseconds), enabled);
+    };
+    RB_REQUIRE(tick(0, {down}, {down}).empty(), "Initial press is handled once without a duplicate repeat");
+    RB_REQUIRE(tick(349, {down}).empty(), "Brief presses do not repeat");
+    auto events = tick(350, {down});
+    RB_REQUIRE(events.size() == 1 && events[0].command == UiCommand::Down && events[0].sourceDeviceId == 42,
+        "Held direction repeats after the initial delay with the original controller identity");
+    RB_REQUIRE(tick(434, {down}).empty() && tick(435, {down}).size() == 1, "Held movement repeats every 85 ms");
+    RB_REQUIRE(tick(5000, {down}).size() == 1 && tick(5000, {down}).empty(), "Slow frames do not build up a backlog");
+    RB_REQUIRE(tick(5085, {}).empty() && tick(9000, {}).empty(), "Releasing stops movement immediately");
+    RB_REQUIRE(tick(9100, {down}, {down}).empty() && tick(9449, {down}).empty(), "A new hold gets a fresh delay");
+    RB_REQUIRE(tick(9450, {down}).size() == 1, "A second hold repeats normally");
+    RB_REQUIRE(tick(9460, {up}, {up}).empty(), "Reversing direction does not inherit the previous timer");
+    events = tick(9810, {up});
+    RB_REQUIRE(events.size() == 1 && events[0].command == UiCommand::Up, "Reverse hold moves in the new direction");
+    RB_REQUIRE(tick(9900, {up, down}).empty() && tick(11000, {up, down}).empty(), "Opposite directions cancel");
+    const PlatformUiEvent right {UiCommand::Right, 0, true};
+    tick(12000, {right}, {right});
+    events = tick(12350, {right});
+    RB_REQUIRE(events.size() == 1 && events[0].fromRemoteOrKeyboard && events[0].command == UiCommand::Right,
+        "Keyboard/remote horizontal navigation repeats too");
+    RB_REQUIRE(tick(12500, {right}, {}, false).empty() && tick(13000, {right}, {}, false).empty(),
+        "Gameplay and configuration capture can disable menu repetition");
+    RB_REQUIRE(tick(13100, {right}).empty() && tick(13449, {right}).empty(), "Leaving capture restarts the delay");
+    RB_REQUIRE(tick(13450, {right}).size() == 1, "Repetition resumes after capture");
+    repeat.reset();
+    RB_REQUIRE(tick(14000, {right}).empty(), "Changing screens clears repeat timing");
+    RB_REQUIRE(tick(15000, {{UiCommand::Select, 42, false}, {UiCommand::Back, 42, false}}).empty(),
+        "Confirm and Back never repeat");
+    tick(16000, {down}, {down});
+    RB_REQUIRE(tick(16340, {down}, {down}).empty() && tick(16350, {down}).empty(),
+        "Releasing and pressing again between frames restarts the hold delay");
+    RB_REQUIRE(tick(16690, {down}).size() == 1, "A rapid repress still supports continuous movement");
+}
+
+void testKeyboardGameplayAndCapture() {
+    using namespace retroblast::input;
+    DeviceRegistry devices;
+    TvPlatform platform;
+    TvPlatformConfig config; config.hidden = true;
+    std::string error;
+    RB_REQUIRE(platform.initialize(config, devices, &error), "Initialize keyboard input: " + error);
+    platform.pollEvents(devices);
+    for (unsigned side = 0; side < 2; ++side) devices.registerDevice(keyboardController(side));
+    auto key = [&](kit2d::Key scan, bool down, KeyboardInputMode mode, bool repeat = false) {
+        kit2d::testing::pushKey(scan, down, repeat);
+        return platform.pollEvents(devices, false, mode);
+    };
+    for (const auto scan : {kit2d::Key::Left, kit2d::Key::Enter, kit2d::Key::Space, kit2d::Key::Backspace, kit2d::Key::M}) {
+        auto frame = key(scan, true, KeyboardInputMode::Capture);
+        RB_REQUIRE(frame.uiEvents.empty() && frame.wizardEvents.size() == 2, "Assignable keys reach both keyboard profiles without triggering menu commands");
+        for (const auto id : kKeyboardControllers)
+            RB_REQUIRE(devices.stateOf(id).isControlActive(PhysicalControl::fromScancode(kit2d::scanCode(scan)), {}), "Held keyboard state reaches gameplay routing");
+        frame = key(scan, true, KeyboardInputMode::Capture, true);
+        RB_REQUIRE(frame.wizardEvents.empty() && frame.uiEvents.empty(), "OS key repeats cannot restart capture or leak menu commands");
+        frame = key(scan, false, KeyboardInputMode::Capture);
+        RB_REQUIRE(frame.wizardEvents.size() == 2, "Key release reaches both logical controllers");
+    }
+    auto frame = key(kit2d::Key::Escape, true, KeyboardInputMode::Capture);
+    RB_REQUIRE(frame.uiEvents.size() == 1 && frame.uiEvents[0].command == UiCommand::Back, "Escape remains available to cancel keyboard setup");
+    key(kit2d::Key::Escape, false, KeyboardInputMode::Capture);
+    frame = key(kit2d::Key::F2, true, KeyboardInputMode::Capture);
+    RB_REQUIRE(frame.uiEvents.size() == 1 && frame.uiEvents[0].command == UiCommand::Right, "F2 skips a keyboard wizard step");
+    key(kit2d::Key::F2, false, KeyboardInputMode::Capture);
+    frame = key(kit2d::Key::M, true, KeyboardInputMode::Gameplay);
+    RB_REQUIRE(frame.uiEvents.empty(), "A gameplay key named M does not open the menu");
+    key(kit2d::Key::M, false, KeyboardInputMode::Gameplay);
+    frame = key(kit2d::Key::Backspace, true, KeyboardInputMode::Gameplay);
+    RB_REQUIRE(frame.uiEvents.empty(), "Backspace is available for gameplay without pausing");
+    key(kit2d::Key::Backspace, false, KeyboardInputMode::Gameplay);
+    frame = key(kit2d::Key::Back, true, KeyboardInputMode::Gameplay);
+    RB_REQUIRE(frame.uiEvents.size() == 1 && frame.uiEvents[0].command == UiCommand::Back, "Android TV remote Back still pauses gameplay");
+    key(kit2d::Key::Back, false, KeyboardInputMode::Gameplay);
+    frame = key(kit2d::Key::Menu, true, KeyboardInputMode::Gameplay);
+    RB_REQUIRE(frame.uiEvents.size() == 1 && frame.uiEvents[0].command == UiCommand::Menu, "TV remote Menu still pauses gameplay");
+    key(kit2d::Key::Menu, false, KeyboardInputMode::Gameplay);
+    platform.setNavigationControlResolver([](DeviceRuntimeId id, const PhysicalControl& control) -> std::optional<UiCommand> {
+        return id == kKeyboardControllers[1] && control == PhysicalControl::fromScancode(kit2d::scanCode(kit2d::Key::Left))
+            ? UiCommand::Left : UiCommand::None;
+    });
+    frame = key(kit2d::Key::Left, true, KeyboardInputMode::Menus);
+    RB_REQUIRE(frame.uiEvents.size() == 1 && frame.uiEvents[0].sourceDeviceId == kKeyboardControllers[1] &&
+        !frame.uiEvents[0].fromRemoteOrKeyboard, "Configured keyboard directions self-assign the correct half without duplicate arrow navigation");
+    kit2d::testing::loseFocus();
+    platform.pollEvents(devices);
+    for (const auto id : kKeyboardControllers)
+        RB_REQUIRE(!devices.stateOf(id).isControlActive(PhysicalControl::fromScancode(kit2d::scanCode(kit2d::Key::Left)), {}), "Losing focus cannot leave keyboard movement stuck");
+    platform.shutdown();
+}
+
+void testKeyboardSectionsAndPlayerSelection() {
+    using namespace retroblast::input;
+    const auto root = std::filesystem::temp_directory_path() / "retroblast_split_keyboard";
+    std::filesystem::remove_all(root);
+    LaunchOptions options; options.dataDirOverride = root; options.hidden = true; options.headlessFrames = 1;
+    TvFrontendApp app;
+    std::string error;
+    RB_REQUIRE(app.initialize(options, &error), "Initialize keyboard setup: " + error);
+    for (unsigned side = 0; side < 2; ++side) app.dispatchDeviceConnected(keyboardController(side));
+    auto ui = [&](UiCommand command) { app.dispatchUiEvent({command, 0, true}); };
+    ui(UiCommand::Select); ui(UiCommand::Down); ui(UiCommand::Select);
+    RB_REQUIRE(app.currentScreen() == TvScreen::ControllerSetup, "Keyboard can open controller setup");
+    for (unsigned side = 0; side < 2; ++side) {
+        if (side == 1) ui(UiCommand::Down);
+        ui(UiCommand::Select);
+        RB_REQUIRE(app.currentScreen() == TvScreen::ControlsWizard && app.mappingWizard().targetDevice().runtimeId == kKeyboardControllers[side],
+            "Two keyboard sections select independent logical controllers");
+        auto capture = [&](PhysicalControl control, bool pressed) {
+            std::vector<WizardCaptureEvent> events;
+            for (const auto id : kKeyboardControllers) events.push_back({id, control, pressed, pressed ? 1.0f : 0.0f});
+            app.dispatchControllerInputBatch(events, {});
+        };
+        if (side == 0) {
+            capture(PhysicalControl::fromScancode(kit2d::scanCode(kit2d::Key::Up)), true);
+            app.updateControllerMapping(MappingWizard::Clock::now() + std::chrono::seconds(2));
+            RB_REQUIRE(app.mappingWizard().currentStepIndex() == 0 && app.mappingWizard().lastStatusMessage().find("other keyboard") != std::string::npos,
+                "A key belonging to the other keyboard side cannot silently control both players");
+            capture(PhysicalControl::fromScancode(kit2d::scanCode(kit2d::Key::Up)), false);
+        }
+        const auto defaults = MappingProfile::createDefaultForConsole(ConsoleId::Nes, keyboardController(side).controllerTypeKey);
+        for (unsigned step = 0; step < 10; ++step) {
+            RB_REQUIRE(app.currentScreen() == TvScreen::ControlsWizard, "Keyboard wizard remains open through all controls");
+            const auto action = app.mappingWizard().currentAction();
+            RB_REQUIRE(action.has_value(), "Keyboard wizard has the next gameplay action");
+            const auto control = side == 0 && action->id == ActionId::DPadUp ? PhysicalControl::fromScancode(kit2d::scanCode(kit2d::Key::E)) : *defaults.bindingFor(action->id);
+            capture(control, true);
+            app.updateControllerMapping(MappingWizard::Clock::now() + std::chrono::seconds(2));
+            capture(control, false);
+        }
+        RB_REQUIRE(app.currentScreen() == TvScreen::ControllerSetup, "Final key release automatically saves its keyboard section");
+        app.renderSingleFrame();
+    }
+    const auto layout = StorageLayout::fromSingleRoot(root);
+    ProfileStore store(layout);
+    ProfileStoreMemory profiles; profiles.replaceAll(store.loadProfiles());
+    RB_REQUIRE(profiles.allProfiles().size() == 2 &&
+        profiles.resolve(ConsoleId::Nes, keyboardController(0)).bindingFor(ActionId::DPadUp) == PhysicalControl::fromScancode(kit2d::scanCode(kit2d::Key::E)) &&
+        profiles.resolve(ConsoleId::Nes, keyboardController(1)).bindingFor(ActionId::Start) == PhysicalControl::fromScancode(kit2d::scanCode(kit2d::Key::Enter)),
+        "Independent keyboard mappings, including Enter, persist to disk");
+    const auto rom = makeSyntheticNesRom(0x55);
+    const auto path = root / "TwoPlayers.nes";
+    RB_REQUIRE(writeFileAtomic(path, rom.data(), rom.size()), "Create keyboard co-op ROM fixture");
+    app.openFileBrowser(ConsoleId::Nes, "fceumm");
+    RB_REQUIRE(app.browserController()->requestOpenFile(kitfs::Uri::fromLocalPath(path)), "Open keyboard co-op ROM");
+    waitForLoading(app);
+    RB_REQUIRE(app.currentScreen() == TvScreen::AssignControllers, "Keyboard-only game launch reaches player selection");
+    app.dispatchUiEvent({UiCommand::Right, kKeyboardControllers[0], false}); // P1 -> unassigned.
+    app.dispatchUiEvent({UiCommand::Left, kKeyboardControllers[1], false}); // Right half -> P1.
+    app.dispatchUiEvent({UiCommand::Right, kKeyboardControllers[0], false}); // Left half -> P2.
+    app.renderSingleFrame();
+    ui(UiCommand::Select);
+    waitForLoading(app);
+    RB_REQUIRE(app.currentScreen() == TvScreen::Playing, "Both keyboard controllers can start a game");
+    const auto games = app.libraryIndex().gamesForConsole(ConsoleId::Nes);
+    RB_REQUIRE(games.size() == 1, "Keyboard game was indexed");
+    const auto preferences = store.loadPortPreferences(ConsoleId::Nes, games[0].identity.gameId);
+    RB_REQUIRE(preferences.size() == 2 && preferences[0].individualDeviceKey == keyboardController(1).individualDeviceKey &&
+        preferences[1].individualDeviceKey == keyboardController(0).individualDeviceKey, "Either keyboard half can be assigned to either player and saved independently");
+    app.shutdown();
+    std::filesystem::remove_all(root);
+}
+
+void testNamedArchiveMenusAndPaneFocus() {
+    const auto root = std::filesystem::temp_directory_path() / "retroblast_archive_ui";
+    std::filesystem::remove_all(root);
+    const auto layout = StorageLayout::fromSingleRoot(root / "data");
+    RB_REQUIRE(layout.ensureDirectories(), "Prepare archive UI storage");
+    EmulatorSettings settings(layout); settings.setSaveLimit(ConsoleId::Nes, 2);
+    RB_REQUIRE(settings.save(), "Use a short rotating pool for archive integration");
+    const auto rom = makeSyntheticNesRom(0x67);
+    RB_REQUIRE(writeFileAtomic(root / "Archive.nes", rom.data(), rom.size()), "Write archive UI ROM");
+    LaunchOptions options; options.dataDirOverride = root / "data"; options.initialRomPath = root / "Archive.nes";
+    options.hidden = true; options.headlessFrames = 1;
+    SaveManager saves(layout);
+    std::string gameId;
+    int preserved = -1;
+    {
+        TvFrontendApp app;
+        std::string error;
+        RB_REQUIRE(app.initialize(options, &error), "Start archive UI: " + error);
+        auto send = [&](UiCommand command) { app.dispatchUiEvent({command, 0, true}); };
+        auto name = [&](const std::string& value) {
+            for (const char ch : value) app.dispatchTextChar(ch);
+            send(UiCommand::Select); // The suggested-name SAVE button starts focused.
+        };
+        auto loadMenu = [&]() { send(UiCommand::Menu); send(UiCommand::Down); send(UiCommand::Down); send(UiCommand::Select); };
+        gameId = app.libraryIndex().gamesForConsole(ConsoleId::Nes)[0].identity.gameId;
+        send(UiCommand::Menu); send(UiCommand::Down); send(UiCommand::Select);
+        auto recent = saves.listSaveStateSlots(ConsoleId::Nes, gameId);
+        RB_REQUIRE(recent.size() == 1 && !recent[0].coreVersion.empty(), "Save immediately creates a versioned rotating entry");
+        send(UiCommand::Down); send(UiCommand::Select); // Load.
+        send(UiCommand::Right); // Empty archive cannot steal focus.
+        send(UiCommand::Menu); send(UiCommand::Select); // Add to Archive / Name.
+        app.renderSingleFrame();
+        send(UiCommand::Back);
+        RB_REQUIRE(saves.listSaveStateSlots(ConsoleId::Nes, gameId).size() == 1 && saves.listArchivedSaveStates(ConsoleId::Nes, gameId).empty(),
+            "Canceling archive naming leaves the rotating save intact");
+        send(UiCommand::Select);
+        RB_REQUIRE(app.currentScreen() == TvScreen::Playing, "Empty Archive leaves the latest Recent save ready for one-click load");
+        send(UiCommand::Menu); send(UiCommand::Down); send(UiCommand::Select); // Save again.
+        const auto anchor = saves.listSaveStateSlots(ConsoleId::Nes, gameId).front().slotIndex;
+        send(UiCommand::Menu); send(UiCommand::Select); // Follow-up action on Save.
+        send(UiCommand::Back);
+        RB_REQUIRE(app.currentScreen() == TvScreen::PauseMenu && saves.listArchivedSaveStates(ConsoleId::Nes, gameId).empty(),
+            "Save remains complete when its follow-up archive dialog is canceled");
+        send(UiCommand::Menu); send(UiCommand::Select);
+        name("Before boss / Room: 4?");
+        RB_REQUIRE(saves.listArchivedSaveStates(ConsoleId::Nes, gameId).size() == 1 &&
+            saves.listArchivedSaveStates(ConsoleId::Nes, gameId)[0].slotIndex == anchor, "Post-save action archives the exact newly written entry with a custom name");
+        std::vector<std::uint8_t> original;
+        RB_REQUIRE(readFileBytes(saves.saveStatePath(ConsoleId::Nes, gameId, anchor), original), "Read immutable archived state");
+        send(UiCommand::Select); send(UiCommand::Select); // Two new rotating saves.
+        recent = saves.listSaveStateSlots(ConsoleId::Nes, gameId);
+        const auto older = recent[1].slotIndex;
+        send(UiCommand::Down); send(UiCommand::Select);
+        send(UiCommand::Down); send(UiCommand::Right); send(UiCommand::Left);
+        send(UiCommand::Menu); send(UiCommand::Select); name("Older anchor");
+        auto archived = saves.listArchivedSaveStates(ConsoleId::Nes, gameId);
+        const auto promoted = std::find_if(archived.begin(), archived.end(), [&](const auto& entry) { return entry.slotIndex == older; });
+        RB_REQUIRE(promoted != archived.end() && promoted->archiveName == "Older anchor", "Returning from Archive restores the previously selected older Recent row");
+        send(UiCommand::Right); send(UiCommand::Menu); send(UiCommand::Select); name("Zulu");
+        send(UiCommand::Menu); send(UiCommand::Select); name("Before boss renamed");
+        archived = saves.listArchivedSaveStates(ConsoleId::Nes, gameId);
+        RB_REQUIRE(archived.front().slotIndex == anchor && archived.front().archiveName == "Before boss renamed",
+            "Rename follows the same archived save even when alphabetical sorting moves it");
+        app.renderSingleFrame();
+        send(UiCommand::Right); // Stay in Archive.
+        send(UiCommand::Select);
+        std::vector<std::uint8_t> after;
+        RB_REQUIRE(app.currentScreen() == TvScreen::Playing && readFileBytes(saves.saveStatePath(ConsoleId::Nes, gameId, anchor), after) && after == original,
+            "Loading a named archive checkpoints Recent and leaves the archive binary untouched");
+        auto oldCore = *saves.readSaveState(ConsoleId::Nes, gameId, anchor, "", "");
+        oldCore.metadata.coreVersion = "older-core-build";
+        RB_REQUIRE(saves.writeSaveState(ConsoleId::Nes, oldCore), "Simulate an archived state from a previous core version");
+        loadMenu(); send(UiCommand::Right); send(UiCommand::Select);
+        app.renderSingleFrame();
+        send(UiCommand::Select); // Version warning defaults to Cancel.
+        RB_REQUIRE(app.currentScreen() == TvScreen::LoadHistory, "Different core version warns before loading a long-lived archive");
+        send(UiCommand::Select); send(UiCommand::Right); send(UiCommand::Select);
+        RB_REQUIRE(app.currentScreen() == TvScreen::Playing, "Version warning allows an explicit load attempt");
+        loadMenu(); send(UiCommand::Right);
+        send(UiCommand::Menu); send(UiCommand::Down); send(UiCommand::Select); send(UiCommand::Select);
+        RB_REQUIRE(saves.listArchivedSaveStates(ConsoleId::Nes, gameId).size() == 2, "Delete confirmation defaults to keeping the save");
+        send(UiCommand::Menu); send(UiCommand::Down); send(UiCommand::Select); send(UiCommand::Right); send(UiCommand::Select);
+        RB_REQUIRE(!std::filesystem::exists(saves.saveStatePath(ConsoleId::Nes, gameId, anchor)) &&
+            saves.listArchivedSaveStates(ConsoleId::Nes, gameId).size() == 1, "Explicit Delete removes only the chosen archive");
+        send(UiCommand::Left); send(UiCommand::Menu); send(UiCommand::Select);
+        send(UiCommand::Down); send(UiCommand::Left); send(UiCommand::Select); // Quick tag: Before Boss.
+        send(UiCommand::Menu); // Save name without typing.
+        archived = saves.listArchivedSaveStates(ConsoleId::Nes, gameId);
+        RB_REQUIRE(std::any_of(archived.begin(), archived.end(), [](const auto& entry) { return entry.archiveName == "Before Boss"; }),
+            "Remote-only naming can use a quick tag");
+        preserved = saves.listSaveStateSlots(ConsoleId::Nes, gameId).front().slotIndex;
+        app.shutdown();
+    }
+    {
+        TvFrontendApp app;
+        std::string error;
+        RB_REQUIRE(app.initialize(options, &error), "Restart with named archives: " + error);
+        auto send = [&](UiCommand command) { app.dispatchUiEvent({command, 0, true}); };
+        send(UiCommand::Menu); send(UiCommand::Down); send(UiCommand::Down); send(UiCommand::Select);
+        send(UiCommand::Menu); send(UiCommand::Select);
+        for (const char ch : std::string("Reopened latest")) app.dispatchTextChar(ch);
+        send(UiCommand::Select);
+        const auto archive = saves.listArchivedSaveStates(ConsoleId::Nes, gameId);
+        RB_REQUIRE(std::any_of(archive.begin(), archive.end(), [&](const auto& entry) { return entry.slotIndex == preserved && entry.archiveName == "Reopened latest"; }),
+            "Opening Load after restart selects the newest Recent save rather than preserving the Archive pane");
+        RB_REQUIRE(saves.pruneConsoleSaveStates(ConsoleId::Nes, 1) && saves.listArchivedSaveStates(ConsoleId::Nes, gameId).size() == 3,
+            "Archives survive restart and later save-limit changes");
+        app.shutdown();
+    }
+    std::filesystem::remove_all(root);
+}
+
 void runAll() {
+    testNamedArchiveMenusAndPaneFocus();
+    testKeyboardGameplayAndCapture();
+    testKeyboardSectionsAndPlayerSelection();
+    testHeldMenuNavigation();
+    testResponsiveRomLoading();
+    testUnifiedGameBoyMenu();
+    testAcceleratedN64LaunchAndPresentation();
     testTwoSectionControllerPageAndIndependentWizards();
     testPauseAnalogDpadAvailabilityAndPerControllerPersistence();
     testNavigationFaceButtonsWithCaptureMenuHotkey();
     testZipLaunchAndSourceOnlyRomReads();
-    testSdlAnalogStickCenterRelease();
-    testAnalogWizardReviewConfirmation();
+    testAnalogStickCenterRelease();
+    testControllerMappingAutoSave();
     testPs4TouchpadClickMenuShortcut();
     testAutomaticAndManualNavigationSetup();
     testStandalonePauseMenuRollingHistoryAndInGameCheats();
-    testSdlStickClicksForRawAndPartiallyMappedControllers();
+    testStickClicksForRawAndPartiallyMappedControllers();
     testConsoleMenusPagingAndController();
     testFocusGraphNavigation();
     testGameGenieKeyboardInput();
-    testHeadlessAppWithKit2dExternalBackend();
+    testHeadlessAppWithKit2d();
     testKitfsBrowseAndLaunchRomEndToEnd();
     testKitfsSetCoreRomsFolderAndRemoteAuthEndToEnd();
     testKitfsRegisterSmbServerDirectlyFromFileBrowser();

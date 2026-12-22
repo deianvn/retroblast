@@ -13,7 +13,10 @@ namespace retroblast::frontend {
 class ControllerDiagram {
 public:
     static void drawController(kit2d::Graphics& graphics, const kit2d::Rect& bounds,
-        const adapters::ConsoleAdapter& adapter, std::optional<adapters::ActionId> highlightedAction);
+        const adapters::ConsoleAdapter& adapter, std::optional<adapters::ActionId> highlightedAction,
+        float tilt = 0);
+    static float advanceTilt(float tilt, float seconds, adapters::ConsoleId console,
+        std::optional<adapters::ActionId> action);
     static void drawAnalogSticks(kit2d::Graphics& graphics, const kit2d::Rect& bounds,
         unsigned stickCount, std::optional<adapters::ActionId> highlightedAction);
     static void drawNesController(

@@ -1,7 +1,6 @@
 #include "retroblast/frontend/TvFrontendApp.hpp"
 
-#include <SDL3/SDL.h>
-#include <SDL3/SDL_main.h>
+#include <kit2d/GameMain.hpp>
 
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
@@ -11,7 +10,7 @@
 #include <cstdlib>
 #include <string>
 
-int main(int argc, char** argv) {
+int kit2d::gameMain(int argc, char** argv) {
     retroblast::frontend::LaunchOptions options;
 
 #if defined(__ANDROID__) || (defined(__APPLE__) && defined(TARGET_OS_TV) && TARGET_OS_TV)

@@ -1,4 +1,5 @@
 #include "retroblast/input/MappingProfile.hpp"
+#include "retroblast/input/KeyboardController.hpp"
 
 #include <algorithm>
 
@@ -121,6 +122,35 @@ MappingProfile MappingProfile::createDefaultForConsole(
             profile.bindings[A::CameraLeft] = PhysicalControl::fromAxis(PhysicalAxis::RightX, false);
             profile.bindings[A::CameraRight] = PhysicalControl::fromAxis(PhysicalAxis::RightX, true);
         }
+    }
+    if (isKeyboardType(profile.controllerTypeKey)) {
+        // Physical USB scancodes: both layouts work regardless of OS text layout.
+        const bool right = profile.controllerTypeKey == "keyboard_right";
+        profile.bindings.clear();
+        const auto key = [&](A action, unsigned leftScan, unsigned rightScan) {
+            profile.bindings[action] = PhysicalControl::fromScancode(static_cast<std::uint16_t>(right ? rightScan : leftScan));
+        };
+        key(A::DPadUp,26,82); key(A::DPadDown,22,81); key(A::DPadLeft,4,80); key(A::DPadRight,7,79);
+        key(A::A,10,19); key(A::B,9,18); key(A::Select,30,42); key(A::Start,31,40);
+        if (console == adapters::ConsoleId::Nes) { key(A::TurboA,23,48); key(A::TurboB,21,47); }
+        if (console == adapters::ConsoleId::Snes || console == adapters::ConsoleId::PlayStation || console == adapters::ConsoleId::Genesis) {
+            key(A::X,23,48); key(A::Y,21,47);
+        }
+        if (console != adapters::ConsoleId::Nes && console != adapters::ConsoleId::GameBoy && console != adapters::ConsoleId::GameBoyColor) {
+            key(A::L,20,28); key(A::R,8,24);
+        }
+        if (console == adapters::ConsoleId::Genesis) key(A::Z,6,229);
+        if (console == adapters::ConsoleId::PlayStation) { key(A::L2,29,229); key(A::R2,6,228); }
+        if (console == adapters::ConsoleId::N64 || console == adapters::ConsoleId::PlayStation) {
+            key(A::AnalogUp,26,82); key(A::AnalogDown,22,81); key(A::AnalogLeft,4,80); key(A::AnalogRight,7,79);
+        }
+        if (console == adapters::ConsoleId::N64) {
+            key(A::Z,225,229); key(A::CameraUp,23,11); key(A::CameraDown,5,17);
+            key(A::CameraLeft,21,16); key(A::CameraRight,25,56);
+        }
+        profile.menuShortcut = {PhysicalControl::fromScancode(41).button};
+        profile.pauseButton = profile.menuShortcut.front();
+        profile.allowStartSelectPauseChord = false;
     }
     return profile;
 }

@@ -45,7 +45,7 @@ void TvFrontendApp::dispatchDeviceDisconnected(input::DeviceRuntimeId id) {
 }
 
 void TvFrontendApp::startNextNavigationSetup() {
-    if (currentScreen_ == TvScreen::NavigationSetup) return;
+    if (currentScreen_ == TvScreen::NavigationSetup || isLoading()) return;
     while (!pendingNavigation_.empty()) {
         const auto id = pendingNavigation_.front();
         pendingNavigation_.erase(pendingNavigation_.begin());
@@ -73,7 +73,7 @@ void TvFrontendApp::leaveNavigationSetup() {
     navigationController_.reset();
     popScreen();
     startNextNavigationSetup();
-    if (currentScreen_ == TvScreen::NavigationSetup) return;
+    if (currentScreen_ == TvScreen::NavigationSetup || isLoading()) return;
     if (controllerJoinPending_ && activeGame_) {
         controllerJoinPending_ = false;
         assignmentReturnsToPause_ = true;
@@ -114,13 +114,13 @@ void TvFrontendApp::handleNavigationSetupInput(const platform::PlatformUiEvent& 
 
 void TvFrontendApp::renderNavigationSetup(kit2d::Graphics& g, int w, int h) {
     BitmapFont::drawText(g, "CONTROLLER NAVIGATION", 64, 42, 241, 245, 249);
-    BitmapFont::drawText(g, "OK / BACK / MENU - SAVED PER CONTROLLER", 64, 90, 148, 163, 184);
+    BitmapFont::drawText(g, "OK / BACK / D-PAD / MENU - SAVED PER CONTROLLER", 64, 90, 148, 163, 184);
     if (!navigationController_) {
         BitmapFont::drawTextCentered(g, "PRESS A BUTTON ON THE CONTROLLER", w / 2, h / 2, 45, 212, 191);
     } else {
         BitmapFont::drawText(g, navigationController_->displayName, 64, 154, 45, 212, 191);
-        BitmapFont::drawTextCentered(g, navigationWizard_.step() == 0 ? "HOLD OK FOR 2 SECONDS" :
-            navigationWizard_.step() == 1 ? "HOLD BACK FOR 2 SECONDS" : "HOLD MENU HOTKEY FOR 2 SECONDS", w / 2, 264, 241, 245, 249);
+        const char* steps[] {"OK", "BACK", "UP", "DOWN", "LEFT", "RIGHT", "MENU HOTKEY"};
+        BitmapFont::drawTextCentered(g, std::string("HOLD ") + steps[std::clamp(navigationWizard_.step(),0,6)] + " FOR 2 SECONDS", w / 2, 264, 241, 245, 249);
         BitmapFont::drawTextCentered(g, navigationWizard_.status(), w / 2, 338, 148, 163, 184);
         g.setColor(49, 65, 85, 255);
         g.fillRect({w / 2 - 180, 376, 360, 10});

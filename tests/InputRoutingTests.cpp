@@ -1,5 +1,7 @@
 #include "TestHarness.hpp"
 #include "retroblast/input/NavigationProfile.hpp"
+#include "retroblast/input/KeyboardController.hpp"
+#include "retroblast/adapters/StandardConsoleAdapter.hpp"
 
 #include "retroblast/adapters/NesAdapter.hpp"
 #include "retroblast/input/DeviceRegistry.hpp"
@@ -626,18 +628,53 @@ void testNavigationContinuousTwoSecondHold() {
     wizard.handleEvent({901, back, false, 0}, live, at(34001));
     RB_REQUIRE(!wizard.completed() && wizard.step() == 2 && wizard.result().back == PhysicalButton::RightStick,
         "Navigation advances to menu hotkey after stick-click OK and Back");
+    const PhysicalButton directions[] {PhysicalButton::DPadUp, PhysicalButton::DPadDown, PhysicalButton::DPadLeft, PhysicalButton::DPadRight};
+    for (int i=0;i<4;++i) {
+        const auto control=PhysicalControl::fromButton(directions[i]);
+        wizard.handleEvent({901,control,true,1},live,at(35000+i*3000));
+        wizard.tick(at(37000+i*3000));
+        wizard.handleEvent({901,control,false,0},live,at(37001+i*3000));
+    }
+    RB_REQUIRE(wizard.step()==6 && wizard.result().dpad[0]==PhysicalControl::fromButton(PhysicalButton::DPadUp), "D-pad directions record before the menu hotkey");
     const auto select = PhysicalControl::fromButton(PhysicalButton::Back);
     const auto menuStart = PhysicalControl::fromButton(PhysicalButton::Start);
-    wizard.handleEvent({901, select, true, 1}, live, at(35000));
-    wizard.handleEvent({901, menuStart, true, 1}, live, at(36000));
-    wizard.tick(at(37999));
+    wizard.handleEvent({901, select, true, 1}, live, at(50000));
+    wizard.handleEvent({901, menuStart, true, 1}, live, at(51000));
+    wizard.tick(at(52999));
     RB_REQUIRE(!wizard.completed() && wizard.result().menuShortcut.empty(), "Both shortcut buttons must stay held for full two seconds");
-    wizard.tick(at(38000));
-    wizard.handleEvent({901, select, false, 0}, live, at(38001));
+    wizard.tick(at(53000));
+    wizard.handleEvent({901, select, false, 0}, live, at(53001));
     RB_REQUIRE(!wizard.completed(), "Wait until all shortcut buttons release");
-    wizard.handleEvent({901, menuStart, false, 0}, live, at(38002));
+    wizard.handleEvent({901, menuStart, false, 0}, live, at(53002));
     RB_REQUIRE(wizard.completed() && wizard.result().menuShortcut == std::vector<PhysicalButton>({PhysicalButton::Back, PhysicalButton::Start}),
         "Combination is recognized automatically without choosing a capture type");
+}
+
+void testAxisDpadNavigationCapture() {
+    NavigationWizard wizard;
+    DeviceIdentity device; device.runtimeId=902;
+    DeviceLiveState live;
+    const auto now=NavigationWizard::Clock::now();
+    wizard.begin(device,live);
+    auto button=[&](PhysicalButton value,int seconds) {
+        const auto control=PhysicalControl::fromButton(value);
+        wizard.handleEvent({902,control,true,1},live,now+std::chrono::seconds(seconds));
+        wizard.tick(now+std::chrono::seconds(seconds+2));
+        wizard.handleEvent({902,control,false,0},live,now+std::chrono::seconds(seconds+3));
+    };
+    button(PhysicalButton::South,0); button(PhysicalButton::East,4);
+    const PhysicalControl directions[] {PhysicalControl::fromAxis(PhysicalAxis::LeftY,false), PhysicalControl::fromAxis(PhysicalAxis::LeftY,true),
+        PhysicalControl::fromAxis(PhysicalAxis::LeftX,false), PhysicalControl::fromAxis(PhysicalAxis::LeftX,true)};
+    for(int i=0;i<4;++i) {
+        const auto at=now+std::chrono::seconds(8+i*4);
+        wizard.handleEvent({902,directions[i],true,1},live,at);
+        wizard.handleEvent({902,PhysicalControl::fromAxis(PhysicalAxis::RightX,true),false,0},live,at+std::chrono::seconds(1));
+        wizard.tick(at+std::chrono::seconds(2));
+        RB_REQUIRE(wizard.result().dpad[i]==directions[i],"Axis D-pad direction survives unrelated axis neutral events");
+        wizard.handleEvent({902,directions[i],false,0},live,at+std::chrono::seconds(3));
+    }
+    button(PhysicalButton::Guide,25);
+    RB_REQUIRE(wizard.completed(),"Buttons and axis D-pad capture complete one navigation profile automatically");
 }
 
 void testNavigationHotkeyRoutesAcrossSessions() {
@@ -747,11 +784,80 @@ void testNavigationNeutralReleaseForRawReceiverAliases() {
     RB_REQUIRE(wizard.step() == 2, "Completed raw captures release compatibility aliases correctly");
 }
 
+void testTwoKeyboardControllersAndMixedGamepads() {
+    NesAdapter nes;
+    DeviceRegistry devices;
+    const auto left = devices.registerDevice(keyboardController(0));
+    const auto right = devices.registerDevice(keyboardController(1));
+    PortAssigner assigner;
+    assigner.configure(2, false, devices.connectedDevices());
+    assigner.prepopulatePreferences({});
+    RB_REQUIRE(assigner.deviceForPort(0) == left.runtimeId, "Keyboard alone can start as Player 1");
+    RB_REQUIRE(assigner.moveRight(right.runtimeId) == AssignmentResult::Success, "Other half can join Player 2");
+    ProfileStoreMemory profiles;
+    InputRouter router;
+    router.configureSession(nes, "keyboard_test");
+    auto key = [&](unsigned scancode, bool pressed) {
+        // Both logical controllers see the same physical keyboard; mappings isolate players.
+        for (const auto id : kKeyboardControllers) devices.setButtonState(id, PhysicalControl::fromScancode(scancode).button, pressed);
+    };
+    key(26, true); // W: left Up.
+    key(19, true); // P: right A.
+    router.updateFrame(devices, assigner, profiles);
+    RB_REQUIRE(router.portBitmask(0) == (1u << RETRO_DEVICE_ID_JOYPAD_UP) &&
+        router.portBitmask(1) == (1u << RETRO_DEVICE_ID_JOYPAD_A), "Simultaneous keyboard input stays isolated between players");
+    RB_REQUIRE(assigner.assignToPort(right.runtimeId, 0, true) == AssignmentResult::Success, "Swap keyboard halves between player ports");
+    router.updateFrame(devices, assigner, profiles);
+    RB_REQUIRE(router.portBitmask(0) == (1u << RETRO_DEVICE_ID_JOYPAD_A) &&
+        router.portBitmask(1) == (1u << RETRO_DEVICE_ID_JOYPAD_UP), "Mappings follow keyboard side rather than player number");
+    const auto preferences = assigner.exportPreferences();
+    assigner.configure(2, false, devices.connectedDevices());
+    assigner.prepopulatePreferences(preferences);
+    RB_REQUIRE(assigner.deviceForPort(0) == right.runtimeId && assigner.deviceForPort(1) == left.runtimeId,
+        "Keyboard player preferences restore independently");
+    key(26, false); key(19, false);
+    router.updateFrame(devices, assigner, profiles);
+    RB_REQUIRE(router.portBitmask(0) == 0 && router.portBitmask(1) == 0, "Key release clears both keyboard snapshots");
+    key(41, true);
+    router.updateFrame(devices, assigner, profiles);
+    RB_REQUIRE(router.consumePauseRequest(), "Escape opens the menu for keyboard gameplay");
+    const auto gamepad = devices.registerDevice(makeDualShock4(222, "with_keyboard"));
+    assigner.configure(2, false, devices.connectedDevices());
+    assigner.prepopulatePreferences({});
+    RB_REQUIRE(assigner.deviceForPort(0) == gamepad.runtimeId, "Gamepad remains preferred when also connected");
+    RB_REQUIRE(assigner.assignToPort(left.runtimeId, 1) == AssignmentResult::Success, "Keyboard and gamepad can play together");
+    key(41, false); key(26, true);
+    devices.setButtonState(gamepad.runtimeId, PhysicalButton::South, true);
+    router.updateFrame(devices, assigner, profiles);
+    RB_REQUIRE(router.portBitmask(0) == (1u << RETRO_DEVICE_ID_JOYPAD_A) &&
+        router.portBitmask(1) == (1u << RETRO_DEVICE_ID_JOYPAD_UP), "Mixed keyboard/gamepad input stays isolated");
+    StandardConsoleAdapter n64(ConsoleId::N64);
+    router.configureSession(n64, "keyboard_n64");
+    router.updateFrame(devices, assigner, profiles);
+    RB_REQUIRE(router.queryLibretroInput(1, RETRO_DEVICE_ANALOG, 0, 1) == -32767, "Keyboard directions can drive a native analog stick");
+
+    MappingWizard wizard;
+    auto profile = MappingProfile::createDefaultForConsole(ConsoleId::N64, left.controllerTypeKey);
+    wizard.begin(n64, left, profile, true);
+    RB_REQUIRE(wizard.retestAction(ActionId::AnalogUp), "Configure native analog movement with keyboard keys");
+    const auto w = PhysicalControl::fromScancode(26);
+    wizard.handleEvent({left.runtimeId, w, true, 1});
+    finishMappingHold(wizard);
+    wizard.handleEvent({left.runtimeId, w, false, 0});
+    RB_REQUIRE(wizard.workingProfile().bindingFor(ActionId::AnalogUp) == w &&
+        wizard.workingProfile().bindingFor(ActionId::DPadUp) == w, "Keyboard may share corresponding D-pad and analog directions");
+    RB_REQUIRE(PhysicalControl::fromKey(w.toKey()) == w && w.displayLabel() == "W", "Physical keys have stable storage identities and readable labels");
+    RB_REQUIRE(!PhysicalControl::fromKey("key_scan_512") && !PhysicalControl::fromKey("key_scan_-1") &&
+        !PhysicalControl::fromKey("key_scan_0"), "Invalid saved scancodes are rejected");
+}
+
 void runAll() {
+    testTwoKeyboardControllersAndMixedGamepads();
     testNavigationNeutralReleaseForRawReceiverAliases();
     testReservedMenuButtonsAndCombinations();
     testNavigationHotkeyRoutesAcrossSessions();
     testNavigationContinuousTwoSecondHold();
+    testAxisDpadNavigationCapture();
     testContinuousTwoSecondHold();
     testMenuShortcutCaptureAndRouting();
     testSelectStartCaptureStickClicks();

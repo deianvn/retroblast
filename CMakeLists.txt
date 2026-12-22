@@ -19,7 +19,6 @@ endif()
 
 option(RETROBLAST_BUILD_FCEUMM "Build bundled libretro-fceumm NES core" ON)
 option(RETROBLAST_BUILD_TESTS "Build RetroBlast unit and integration tests" ON)
-option(RETROBLAST_USE_BUNDLED_SDL3 "Fetch and build SDL3 3.2.12 via FetchContent" OFF)
 option(RETROBLAST_TVOS_EMBEDDED_FRAMEWORKS "Package libretro cores as embedded frameworks on tvOS" OFF)
 
 if(CMAKE_SYSTEM_NAME STREQUAL "tvOS" AND NOT RETROBLAST_TVOS_EMBEDDED_FRAMEWORKS)
@@ -41,74 +40,17 @@ if(CMAKE_SYSTEM_NAME STREQUAL "tvOS")
 endif()
 
 # -----------------------------------------------------------------------------
-# Third-party: SDL3
-# -----------------------------------------------------------------------------
-if(NOT TARGET SDL3::SDL3)
-    if(NOT RETROBLAST_USE_BUNDLED_SDL3)
-        find_package(SDL3 3.2.12 CONFIG QUIET)
-    endif()
-
-    if(NOT TARGET SDL3::SDL3)
-        include(FetchContent)
-        if(CMAKE_SYSTEM_NAME STREQUAL "tvOS")
-            set(SDL_SHARED OFF CACHE BOOL "" FORCE)
-            set(SDL_STATIC ON CACHE BOOL "" FORCE)
-        else()
-            set(SDL_SHARED ON CACHE BOOL "" FORCE)
-            set(SDL_STATIC OFF CACHE BOOL "" FORCE)
-        endif()
-        set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
-        set(SDL_TESTS OFF CACHE BOOL "" FORCE)
-        FetchContent_Declare(
-            SDL3
-            URL https://github.com/libsdl-org/SDL/releases/download/release-3.2.12/SDL3-3.2.12.tar.gz
-            URL_HASH SHA256=9734f308e130c64a2b4df6bca5884c5aca577ee6c7c77ab3379474ea85e51f96
-        )
-        FetchContent_MakeAvailable(SDL3)
-    endif()
+set(RETROBLAST_KIT2D_SOURCE_DIR "" CACHE PATH "Optional local Kit2D checkout")
+# Kit2D owns the window, native entry point, rendering and input.
+if(NOT RETROBLAST_KIT2D_SOURCE_DIR)
+    set(RETROBLAST_KIT2D_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../kit2d")
 endif()
-
-# -----------------------------------------------------------------------------
-# Third-party: kit2d (v0.7) with external backend
-# Emulator timing and SDL3 streaming video/audio/gamepad discovery stay owned
-# by RetroBlast; kit2d provides portable UI scene/sprite/viewport primitives.
-# -----------------------------------------------------------------------------
-set(KIT2D_BACKEND "external" CACHE STRING "Use RetroBlast SDL3 external backend for kit2d" FORCE)
-set(KIT2D_ASYNC_ASSETS OFF CACHE BOOL "Disable kit2d async asset worker threads" FORCE)
-set(KIT2D_BUILD_EXAMPLE OFF CACHE BOOL "Disable kit2d Bricks example" FORCE)
-set(KIT2D_BUILD_ATLAS OFF CACHE BOOL "Disable kit2d atlas CLI" FORCE)
-set(KIT2D_BUILD_COLLISION_EDITOR OFF CACHE BOOL "Disable kit2d collision editor" FORCE)
-
-set(_retroblast_saved_build_testing "${BUILD_TESTING}")
-set(BUILD_TESTING OFF CACHE BOOL "Temporarily disable subproject tests" FORCE)
-
-if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../kit2d/CMakeLists.txt")
-    if(ANDROID)
-        set(KIT2D_BUILD_TEXT ON CACHE BOOL "Use smooth KitFS browser fonts" FORCE)
-    else()
-        find_package(SDL3_ttf 3.2 CONFIG QUIET)
-    endif()
-    if(TARGET SDL3_ttf::SDL3_ttf)
-        set(KIT2D_BUILD_TEXT ON CACHE BOOL "Use smooth KitFS browser fonts" FORCE)
-    endif()
-    add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../kit2d" kit2d-build EXCLUDE_FROM_ALL)
-elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/kit2d/CMakeLists.txt")
-    add_subdirectory(third_party/kit2d EXCLUDE_FROM_ALL)
-else()
-    include(FetchContent)
-    FetchContent_Declare(
-        kit2d
-        GIT_REPOSITORY https://github.com/deianvn/kit2d.git
-        GIT_TAG v0.7
-    )
-    FetchContent_MakeAvailable(kit2d)
-endif()
-
-set(BUILD_TESTING "${_retroblast_saved_build_testing}" CACHE BOOL "Restore BUILD_TESTING" FORCE)
+include("${RETROBLAST_KIT2D_SOURCE_DIR}/cmake-modules/Kit2DApplication.cmake")
+kit2d_add_application_runtime()
 
 # -----------------------------------------------------------------------------
 # Third-party: KitFS (protocol-agnostic VFS + kit2d TV-first file browser UI)
-# Automatically reuses Kit2D::scene defined above without duplicating kit2d/SDL3.
+# Automatically reuses Kit2D::scene defined above.
 # -----------------------------------------------------------------------------
 set(RETROBLAST_KITFS_SOURCE_DIR "" CACHE PATH "Optional path to local KitFS checkout")
 if(RETROBLAST_KITFS_SOURCE_DIR AND EXISTS "${RETROBLAST_KITFS_SOURCE_DIR}/CMakeLists.txt")
@@ -208,7 +150,7 @@ target_include_directories(retroblast_storage PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/modules/storage/include"
 )
 target_link_libraries(retroblast_storage PUBLIC
-    KitFS::kitfs
+    KitFS::core
     ZLIB::ZLIB
     retroblast_console_adapters
     retroblast_input
@@ -223,13 +165,15 @@ add_library(retroblast_emulation_host STATIC
     modules/emulation-host/src/CoreBackend.cpp
     modules/emulation-host/src/AudioRingBuffer.cpp
     modules/emulation-host/src/LibretroHost.cpp
+    modules/emulation-host/src/HardwareVideo.cpp
     modules/emulation-host/src/MockNesCore.cpp
 )
 target_include_directories(retroblast_emulation_host PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/modules/emulation-host/include"
 )
 target_link_libraries(retroblast_emulation_host PUBLIC
-    KitFS::kitfs
+    Kit2D::core
+    KitFS::core
     libretro_headers
     retroblast_console_adapters
     retroblast_input
@@ -243,12 +187,13 @@ endif()
 retroblast_enable_warnings(retroblast_emulation_host)
 
 # -----------------------------------------------------------------------------
-# Module 5: platform (SDL3 + kit2d external backend + Android TV / tvOS paths)
+# Module 5: platform (Kit2D + Android TV / tvOS paths)
 # -----------------------------------------------------------------------------
 add_library(retroblast_platform STATIC
     modules/platform/src/PlatformPaths.cpp
-    modules/platform/src/Kit2dSdlBackend.cpp
     modules/platform/src/TvPlatform.cpp
+    modules/platform/src/ControllerInput.cpp
+    modules/platform/src/KeyboardInput.cpp
 )
 if(CMAKE_SYSTEM_NAME STREQUAL "tvOS")
     target_sources(retroblast_platform PRIVATE targets/tvos/TvOsStorageBridge.mm)
@@ -271,7 +216,6 @@ target_include_directories(retroblast_platform PUBLIC
 )
 target_link_libraries(retroblast_platform PUBLIC
     Kit2D::scene
-    SDL3::SDL3
     retroblast_input
     retroblast_storage
     retroblast_emulation_host
@@ -288,6 +232,7 @@ add_library(retroblast_frontend_tv STATIC
     modules/frontend-tv/src/ControllerConfiguration.cpp
     modules/frontend-tv/src/GameGenieKeyboard.cpp
     modules/frontend-tv/src/TvFrontendApp.cpp
+    modules/frontend-tv/src/GameLoading.cpp
     modules/frontend-tv/src/ConsoleMenus.cpp
     modules/frontend-tv/src/SaveHistoryMenu.cpp
     modules/frontend-tv/src/PauseMenu.cpp
@@ -324,7 +269,7 @@ else()
     add_executable(retroblast app/main.cpp)
 endif()
 
-target_link_libraries(retroblast PRIVATE retroblast_frontend_tv SDL3::SDL3)
+target_link_libraries(retroblast PRIVATE retroblast_frontend_tv Kit2D::game-runtime)
 if(RETROBLAST_BUILD_FCEUMM AND NOT RETROBLAST_STATIC_CORES)
     add_dependencies(retroblast fceumm_libretro)
     target_compile_definitions(retroblast PRIVATE
@@ -333,6 +278,7 @@ if(RETROBLAST_BUILD_FCEUMM AND NOT RETROBLAST_STATIC_CORES)
 endif()
 retroblast_enable_warnings(retroblast)
 include(cmake/BuildAdditionalCores.cmake)
+include(cmake/BuildPsxFrameworks.cmake)
 
 # -----------------------------------------------------------------------------
 # Tests
@@ -356,6 +302,16 @@ if(RETROBLAST_BUILD_TESTS)
             RETROBLAST_TEST_CORE_DIRECTORY="${CMAKE_CURRENT_BINARY_DIR}/cores"
             RETROBLAST_TEST_CORE_SUFFIX="${CMAKE_SHARED_LIBRARY_SUFFIX}")
     endif()
+
+    retroblast_add_test(retroblast_vfs_tests tests/LibretroVfsTests.cpp)
+    target_link_libraries(retroblast_vfs_tests PRIVATE retroblast_emulation_host)
+    if(TARGET retroblast_additional_cores AND NOT CMAKE_CROSSCOMPILING)
+        add_dependencies(retroblast_vfs_tests retroblast_additional_cores)
+        target_compile_definitions(retroblast_vfs_tests PRIVATE
+            RETROBLAST_TEST_CORE_DIRECTORY="${CMAKE_CURRENT_BINARY_DIR}/cores"
+            RETROBLAST_TEST_CORE_SUFFIX="${CMAKE_SHARED_LIBRARY_SUFFIX}")
+    endif()
+    set_tests_properties(retroblast_vfs_tests PROPERTIES TIMEOUT 60)
 
     retroblast_add_test(retroblast_input_tests tests/InputRoutingTests.cpp)
     target_link_libraries(retroblast_input_tests PRIVATE
@@ -394,9 +350,5 @@ if(RETROBLAST_BUILD_TESTS)
         retroblast_frontend_tv
         retroblast_platform
     )
-    if(APPLE OR UNIX)
-        set_tests_properties(retroblast_frontend_tests PROPERTIES
-            ENVIRONMENT "SDL_VIDEODRIVER=dummy;SDL_AUDIODRIVER=dummy"
-        )
-    endif()
+    kit2d_headless_test(retroblast_frontend_tests)
 endif()

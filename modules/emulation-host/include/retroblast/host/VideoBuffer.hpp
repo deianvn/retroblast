@@ -14,12 +14,16 @@ struct VideoFrame {
     std::uint32_t height { 0 };
     float aspectRatio { 4.0f / 3.0f };
     std::uint64_t frameIndex { 0 };
-    // Tightly packed RGBA8888 (R, G, B, A bytes in memory order; matches SDL_PIXELFORMAT_RGBA32).
+    // Tightly packed RGBA bytes for Kit2D texture uploads.
     std::vector<std::uint8_t> rgbaPixels;
 };
 
 class VideoBuffer {
 public:
+    void submitRgbaFrame(std::vector<std::uint8_t> pixels, unsigned width, unsigned height, float aspect) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        front_ = {width, height, aspect, ++frameCounter_, std::move(pixels)};
+    }
     void submitLibretroFrame(
         const void* data,
         unsigned width,

@@ -11,10 +11,20 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def collect(source, destination):
     destination.mkdir(parents=True, exist_ok=True)
-    filenames = subprocess.check_output(
-        ['git', '-C', str(source), 'ls-files', '--recurse-submodules'], text=True).splitlines()
+    command = ['git', '-C', str(source), 'ls-files']
+    if not source.name.endswith('mupen64plus_next'):
+        command.append('--recurse-submodules')
+    filenames = subprocess.check_output(command, text=True).splitlines()
     notices = {}
     for filename in filenames:
+        if source.name == 'ares_md' and not filename.startswith((
+            'LICENSE', 'ares/ares/', 'ares/md/', 'libco/', 'nall/', 'thirdparty/qon/',
+            'ares/component/audio/sn76489/', 'ares/component/audio/ym2612/',
+            'ares/component/processor/m68000/', 'ares/component/processor/z80/',
+            'ares/component/processor/sh2/', 'ares/component/processor/ssp1601/',
+            'ares/component/eeprom/m24c/', 'thirdparty/sljit/'
+        )):
+            continue
         file = source / filename
         if not file.is_file():
             continue

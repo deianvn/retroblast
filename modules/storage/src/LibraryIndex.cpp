@@ -407,6 +407,8 @@ bool LibraryIndex::loadIndex(std::string* errorOut) {
         } else if (!e.identity.filePath.empty()) {
             e.identity.resourceUri = kitfs::Uri::fromLocalPath(e.identity.filePath).toString(false);
         }
+        if (e.identity.console == adapters::ConsoleId::N64 && e.coreId == "parallel_n64")
+            e.coreId = "mupen64plus_next";
         entries_.push_back(std::move(e));
     }
     return true;

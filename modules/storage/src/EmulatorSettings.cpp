@@ -11,15 +11,19 @@ int EmulatorSettings::saveLimit(adapters::ConsoleId console) const noexcept {
 void EmulatorSettings::setSaveLimit(adapters::ConsoleId console, int value) {
     saveLimits_[console] = std::clamp(value, kMinSaveLimit, kMaxSaveLimit);
 }
+void EmulatorSettings::setPs1Core(std::string value) {
+    if (value == "auto" || value == "mednafen_psx" || value == "pcsx_rearmed") ps1Core_ = std::move(value);
+}
 bool EmulatorSettings::save(std::string* errorOut) const {
     std::ostringstream out;
-    out << "RBEMULATORS_V1\n";
+    out << "RBEMULATORS_V1\n" << "ps1_core " << ps1Core_ << '\n';
     for (const auto& [console, count] : saveLimits_) out << adapters::consoleKey(console) << ' ' << count << '\n';
     return writeTextAtomic(layout_.profilesDir() / "emulator_settings.rbcfg", out.str(), errorOut);
 }
 bool EmulatorSettings::load(std::string* errorOut) {
     const auto path = layout_.profilesDir() / "emulator_settings.rbcfg";
     saveLimits_.clear();
+    ps1Core_ = "auto";
     if (!std::filesystem::exists(path)) return true;
     std::string text;
     if (!readFileText(path, text, 1024 * 1024, errorOut)) return false;
@@ -33,7 +37,10 @@ bool EmulatorSettings::load(std::string* errorOut) {
         std::istringstream row(line);
         std::string key;
         int count;
-        if (row >> key >> count) {
+        row >> key;
+        if (key == "ps1_core") {
+            std::string core; row >> core; setPs1Core(core);
+        } else if (row >> count) {
             if (const auto console = adapters::consoleFromKey(key)) setSaveLimit(*console, count);
         }
     }

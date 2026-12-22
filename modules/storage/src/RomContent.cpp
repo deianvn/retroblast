@@ -1,3 +1,4 @@
+#include "retroblast/adapters/ConsoleGroups.hpp"
 #include "retroblast/storage/RomContent.hpp"
 #include "retroblast/storage/AtomicFile.hpp"
 #include <zlib.h>
@@ -24,9 +25,9 @@ bool supportsMember(adapters::ConsoleId console, const std::string& path) {
     case adapters::ConsoleId::Genesis: return ext == ".md" || ext == ".gen" || ext == ".smd" || ext == ".bin";
     case adapters::ConsoleId::N64: return ext == ".n64" || ext == ".z64" || ext == ".v64";
     case adapters::ConsoleId::PlayStation: return ext == ".cue" || ext == ".chd" || ext == ".pbp" || ext == ".iso";
-    case adapters::ConsoleId::GameBoy: return ext == ".gb" || ext == ".dmg";
-    case adapters::ConsoleId::GameBoyColor: return ext == ".gbc";
-    case adapters::ConsoleId::Gba: return ext == ".gba";
+    case adapters::ConsoleId::GameBoy:
+    case adapters::ConsoleId::GameBoyColor:
+    case adapters::ConsoleId::Gba: return adapters::gameBoyConsoleForFilename(path).has_value();
     }
     return false;
 }

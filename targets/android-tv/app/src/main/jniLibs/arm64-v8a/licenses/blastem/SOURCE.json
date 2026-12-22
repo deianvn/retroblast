@@ -1,7 +1,0 @@
-{
-  "id": "blastem",
-  "repository": "https://github.com/libretro/blastem.git",
-  "revision": "b910633a2564a167939891c1c66b8b8de0c6f22f",
-  "library": "blastem_libretro",
-  "license": "GPL-3.0"
-}

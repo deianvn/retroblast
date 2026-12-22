@@ -4,6 +4,7 @@
 #include "retroblast/adapters/NesAdapter.hpp"
 #include "retroblast/frontend/FocusGraph.hpp"
 #include "retroblast/frontend/GameGenieKeyboard.hpp"
+#include "retroblast/frontend/MenuNavigationRepeat.hpp"
 #include "retroblast/host/LibretroHost.hpp"
 #include "retroblast/input/DeviceRegistry.hpp"
 #include "retroblast/input/InputRouter.hpp"
@@ -26,6 +27,9 @@
 #include <kitfs/ui/ui.hpp>
 
 #include <cstdint>
+#include <future>
+#include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -54,6 +58,7 @@ enum class TvScreen : std::uint8_t {
     Playing,
     PauseMenu,
     DisconnectPrompt,
+    Loading,
 };
 
 struct LaunchOptions {
@@ -117,7 +122,8 @@ public:
     kitfs::TextEncoding filenameEncoding() const noexcept { return selectedFsEncoding_; }
     void dispatchDeviceConnected(const input::DeviceIdentity& device);
     void dispatchDeviceDisconnected(input::DeviceRuntimeId device);
-    void updateControllerMapping(input::MappingWizard::TimePoint now = input::MappingWizard::Clock::now());
+    void updateControllerMapping(input::MappingWizard::TimePoint now = input::MappingWizard::Clock::now(),
+                                 float elapsedSeconds = 0);
     void dispatchControllerInputBatch(const std::vector<input::WizardCaptureEvent>& captures,
         const std::vector<platform::PlatformUiEvent>& commands);
     void dispatchControllerEvent(const input::WizardCaptureEvent& event);
@@ -125,6 +131,8 @@ public:
     void dispatchTextChar(char ch);
     void dispatchBackspace();
     void renderSingleFrame();
+    void updateLoading();
+    bool isLoading() const noexcept { return loadingInProgress_.load(); }
 
 private:
     enum class BrowserPurpose : std::uint8_t {
@@ -209,8 +217,11 @@ private:
     void handleControllerSetupInput(const platform::PlatformUiEvent& ev);
     void beginControllerSection(input::MappingSection section);
     void renderControllerConfiguration(kit2d::Graphics& g, int w, int h, bool recording);
+    void renderKeyboardConfiguration(kit2d::Graphics& g, int w, int h, bool recording);
     void handleVideoSettingsInput(const platform::PlatformUiEvent& ev);
     void openVideoSettings();
+    int emulatorSettingsIndex_ = 0;
+    const adapters::CoreDescriptor* selectedCore() const;
     bool loadSelectedCore(const adapters::CoreDescriptor& core);
     void saveVideoSettings();
     std::vector<host::CoreOptionInfo> videoOptions() const;
@@ -218,7 +229,7 @@ private:
     void handleConsoleGamesInput(const platform::PlatformUiEvent& ev);
     void handleCoreSettingsInput(const platform::PlatformUiEvent& ev);
     void handleAddSourceModalInput(const platform::PlatformUiEvent& ev);
-    void handleAddSourceModalPointer(const platform::PlatformPointerEvent& ptr);
+    void handleAddSourceModalPointer(const kit2d::PointerEvent& ptr);
     void handleAddSourceOskInput(const platform::PlatformUiEvent& ev);
     void handleAddSourceTextChar(char ch);
     void handleAddSourceBackspace();
@@ -228,21 +239,46 @@ private:
     void handleFileBrowserInput(const platform::PlatformUiEvent& ev);
     void handleAssignControllersInput(const platform::PlatformUiEvent& ev);
     bool confirmControlsMapping();
-    std::string controlsConfirmationLabel() const;
+    void finishControlsMappingIfReady();
     void handleControlsWizardInput(const platform::PlatformUiEvent& ev);
     void handleCheatsInput(const platform::PlatformUiEvent& ev);
-    enum class PauseAction { Resume, Save, Load, Reset, Cheats, AnalogDpad, Close };
+    enum class PauseAction { Resume, Save, Load, Reset, Cheats, Disc, Analog, Close };
     struct PauseMenuEntry {
         PauseAction action;
         std::string label;
         input::DeviceRuntimeId deviceId {0};
     };
     std::vector<PauseMenuEntry> buildPauseMenuEntries() const;
-    void setAnalogDpad(input::DeviceRuntimeId deviceId, std::optional<bool> enabled);
+    void setAnalogEnabled(input::DeviceRuntimeId deviceId, std::optional<bool> enabled);
     void handlePauseMenuInput(const platform::PlatformUiEvent& ev);
     void handleDisconnectPromptInput(const platform::PlatformUiEvent& ev);
 
-    bool prepareGameLaunch(const storage::LibraryGameEntry& game, bool showAssignmentFirst);
+    struct CoreLoadResult {
+        adapters::CoreDescriptor core;
+        std::vector<adapters::CoreOption> options;
+        int aspect = 0;
+        bool integer = false, linear = false;
+        std::string error;
+    };
+    enum class LoadOutcome { Failed, Prepared, Archive, Loaded, Cancelled };
+    enum class LoadStage { Reading, Archive, Core, Starting, Cancelling };
+    struct LoadingResult {
+        LoadOutcome outcome = LoadOutcome::Failed;
+        storage::LibraryGameEntry game;
+        std::optional<storage::PreparedRom> prepared;
+        std::shared_ptr<storage::RomArchive> archive;
+        std::string archiveUri, error;
+        std::vector<storage::LibraryGameEntry> choices;
+        std::optional<kitfs::Uri> authUri;
+        std::optional<CoreLoadResult> core;
+    };
+    CoreLoadResult openCoreForLaunch(const adapters::CoreDescriptor& core, bool reuse);
+    void applyCoreLoad(const CoreLoadResult& result);
+    LoadingResult prepareRomInBackground(storage::LibraryGameEntry game, bool inferArchiveConsole,
+        std::shared_ptr<storage::RomArchive> archive, std::string archiveUri, std::string previousCore);
+    void renderLoading(kit2d::Graphics& g, int w, int h);
+    bool prepareGameLaunch(const storage::LibraryGameEntry& game, bool showAssignmentFirst,
+        bool inferArchiveConsole = false);
     bool startLoadedGameSession();
     void openControlsWizardFromCurrentContext(input::DeviceRuntimeId sourceDeviceId = 0);
     void openCheatsFromCurrentContext();
@@ -252,6 +288,15 @@ private:
     void openLoadHistory();
     void handleLoadHistoryInput(const platform::PlatformUiEvent& ev);
     void renderLoadHistory(kit2d::Graphics& g, int w, int h);
+    void refreshLoadHistory();
+    void loadHistoryEntry(const storage::SaveStateSlotMetadata& entry, bool archived, bool versionApproved = false);
+    void openSaveActions(const storage::SaveStateSlotMetadata& entry, bool archived);
+    void handleSaveDialogInput(const platform::PlatformUiEvent& ev);
+    void renderSaveDialog(kit2d::Graphics& g, int w, int h);
+    void closeSaveDialog();
+    void typeSaveName(char ch);
+    void backspaceSaveName();
+    void commitSaveName();
     void handleEmulatorSettingsInput(const platform::PlatformUiEvent& ev);
     void renderEmulatorSettings(kit2d::Graphics& g, int w, int h);
     void openNavigationSetup(input::DeviceRuntimeId device = 0);
@@ -295,6 +340,13 @@ private:
     std::unique_ptr<kitfs::ui::BrowserView> browserView_;
     BrowserSessionContext browserContext_ {};
     std::optional<storage::PreparedRom> preparedRom_;
+    std::future<LoadingResult> loadingFuture_;
+    std::atomic<bool> loadingInProgress_ {false}, cancelLoading_ {false};
+    std::atomic<LoadStage> loadingStage_ {LoadStage::Reading};
+    bool loadingAssignment_ = true, loadingStartAfterPrepare_ = false, loadingBackgrounded_ = false;
+    bool exitAfterLoading_ = false;
+    std::string loadingTitle_;
+    std::chrono::steady_clock::time_point loadingStarted_;
 
     input::DeviceRegistry deviceRegistry_;
     input::ProfileStoreMemory profileMemory_;
@@ -308,6 +360,8 @@ private:
     kit2d::SpriteBatch spriteBatch_ { 2048 };
 
     TvScreen currentScreen_ { TvScreen::ConsoleLibrary };
+    MenuNavigationRepeat menuNavigationRepeat_;
+    bool keyboardSetup_ { false };
     std::vector<TvScreen> screenStack_;
 
     adapters::ConsoleId selectedConsole_ { adapters::ConsoleId::Nes };
@@ -318,6 +372,20 @@ private:
     std::string romArchiveUri_;
     std::vector<storage::SaveStateSlotMetadata> loadEntries_;
     int loadSelectionIndex_ {0};
+    std::vector<storage::SaveStateSlotMetadata> archivedEntries_;
+    int archiveSelectionIndex_ {0};
+    bool loadArchivePane_ {false};
+    std::optional<storage::SaveStateSlotMetadata> lastSavedEntry_;
+    struct SaveDialogState {
+        enum class Mode { None, Actions, Name, Delete, VersionWarning } mode { Mode::None };
+        storage::SaveStateSlotMetadata entry;
+        bool archived {false};
+        std::string name;
+        bool replaceName {true}, uppercase {false};
+        int row {0}, column {0}, action {0};
+    } saveDialog_;
+    kit2d::Texture savePreview_;
+    std::string savePreviewId_;
     std::vector<input::NavigationProfile> navigationProfiles_;
     std::optional<input::DeviceIdentity> navigationController_;
     input::NavigationWizard navigationWizard_;
@@ -328,8 +396,9 @@ private:
     std::optional<storage::LibraryGameEntry> cheatGame_;
     std::optional<std::size_t> composingCheat_;
     std::optional<input::DeviceIdentity> setupController_;
-    bool mappingReviewHandled_ {false};
+    bool mappingAutoSaveAttempted_ {false};
     int controllerSetupSection_ {0};
+    float controllerTilt_ {0};
     int videoSettingsIndex_ { 0 };
     int aspectMode_ { 0 }; // core aspect, 4:3, fill screen
     bool integerScaling_ { false };

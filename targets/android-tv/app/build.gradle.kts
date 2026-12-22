@@ -26,7 +26,6 @@ android {
             cmake {
                 arguments += listOf(
                     "-DANDROID_STL=c++_shared",
-                    "-DRETROBLAST_USE_BUNDLED_SDL3=ON",
                     "-DRETROBLAST_BUILD_FCEUMM=ON",
                     "-DRETROBLAST_BUILD_TESTS=OFF",
                     "-DRETROBLAST_BUILD_ADDITIONAL_CORES=OFF"
@@ -39,9 +38,7 @@ android {
         getByName("main") {
             assets.srcDir(rootProject.file("../../../kitfs/assets"))
             assets.srcDir(layout.buildDirectory.dir("generated/licenseAssets"))
-            if (kit2dAndroidJava.exists()) {
-                java.srcDir(kit2dAndroidJava)
-            }
+            java.srcDir(kit2dAndroidJava)
         }
     }
 
@@ -71,20 +68,31 @@ android {
 }
 
 // Preserve all third-party notices inside the distributed APK.
-val prepareLicenseAssets by tasks.registering(Copy::class) {
+val prepareLicenseAssets by tasks.registering(Sync::class) {
     into(layout.buildDirectory.dir("generated/licenseAssets/licenses"))
-    from(rootProject.file("../../licenses"))
+    from(rootProject.file("../../licenses")) {
+        exclude("swanstation/**", "bsnes2014/**", "blastem/**", "mednafen_bsnes/**", "parallel-n64/**")
+    }
     from(rootProject.file("../../LICENSE"))
     from(rootProject.file("../../NOTICE"))
     from(rootProject.file("../../docs/LICENSES.md"))
+    from(rootProject.file("../../docs/GPLV2-MIGRATION.md"))
 }
 tasks.named("preBuild") { dependsOn(prepareLicenseAssets) }
 
 val prepareEmulatorCores by tasks.registering(Exec::class) {
     workingDir(rootProject.file("../.."))
     inputs.file(rootProject.file("../../cmake/cores.json"))
+    inputs.dir(rootProject.file("../../cores/ares-md"))
     inputs.file(rootProject.file("../../scripts/build_cores.py"))
+    inputs.file(rootProject.file("../../scripts/build_mupen_next.py"))
     inputs.file(rootProject.file("../../scripts/collect_core_notices.py"))
+    // Refresh staged notices even when no core needs recompilation.
+    inputs.file(rootProject.file("../../LICENSE"))
+    inputs.file(rootProject.file("../../NOTICE"))
+    inputs.file(rootProject.file("../../docs/LICENSES.md"))
+    inputs.file(rootProject.file("../../docs/GPLV2-MIGRATION.md"))
+    inputs.dir(rootProject.file("../../licenses"))
     outputs.dir(file("src/main/jniLibs/arm64-v8a"))
     doFirst {
         commandLine("python3", "scripts/build_cores.py", "--platform", "android",

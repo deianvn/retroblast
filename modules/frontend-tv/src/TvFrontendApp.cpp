@@ -1,4 +1,7 @@
+#include <unordered_set>
+#include "retroblast/adapters/ConsoleGroups.hpp"
 #include "retroblast/frontend/TvFrontendApp.hpp"
+#include "retroblast/input/KeyboardController.hpp"
 #include "retroblast/frontend/BitmapFont.hpp"
 #include "retroblast/frontend/ControllerDiagram.hpp"
 #include "retroblast/frontend/MenuListLayout.hpp"
@@ -7,7 +10,6 @@
 #include "retroblast/storage/AtomicFile.hpp"
 #include "retroblast/storage/RomIdentity.hpp"
 
-#include <SDL3/SDL.h>
 
 #if defined(__APPLE__)
 #include <TargetConditionals.h>
@@ -34,9 +36,7 @@ const std::vector<adapters::ConsoleId> kLibraryConsoleOrder {
     adapters::ConsoleId::Genesis,
     adapters::ConsoleId::N64,
     adapters::ConsoleId::PlayStation,
-    adapters::ConsoleId::Gba,
-    adapters::ConsoleId::GameBoy,
-    adapters::ConsoleId::GameBoyColor,
+    adapters::ConsoleId::Gba, // One menu for GB, GBC and GBA; identities stay separate.
 };
 
 
@@ -86,7 +86,7 @@ std::int64_t nowUnixSeconds() {
 }
 
 std::string truncateText(std::string_view text, std::size_t maxChars) {
-    return kitfs::ui::truncateUtf8(text, maxChars);
+    return kit2d::truncateUtf8(text, maxChars);
 }
 
 std::string trimCopy(std::string_view text) {
@@ -162,7 +162,7 @@ kitfs::ui::Theme makeRetroBlastBrowserTheme() {
     theme.textMuted = { 148, 163, 184, 255 };
     theme.modalBg = { 20, 38, 58, 255 };
     theme.inputBg = { 13, 27, 42, 255 };
-    theme.textScale = BitmapFont::kTextScale;
+    theme.textScale = 1.5f;
     theme.rowHeight = 60;
     theme.actionRailWidth = 400;
     theme.headerHeight = 100;
@@ -213,15 +213,37 @@ bool TvFrontendApp::initialize(const LaunchOptions& options, std::string* errorO
     profileMemory_.replaceAll(profileStore_->loadProfiles());
     navigationProfiles_ = profileStore_->loadNavigationProfiles();
     inputRouter_.setNavigationProfiles(navigationProfiles_);
-    platform_.setNavigationResolver([this](input::DeviceRuntimeId id, input::PhysicalButton button) -> std::optional<platform::UiCommand> {
+    platform_.setNavigationControlResolver([this](input::DeviceRuntimeId id, const input::PhysicalControl& control) -> std::optional<platform::UiCommand> {
         const auto device = deviceRegistry_.findIdentity(id);
+        if (device && device->kind == input::ControllerKind::Keyboard) {
+            if (currentScreen_ == TvScreen::AssignControllers) {
+                const auto mapping = profileMemory_.resolve(selectedConsole_, *device, activeGame_ ? activeGame_->identity.gameId : "");
+                constexpr adapters::ActionId actions[] {adapters::ActionId::DPadUp, adapters::ActionId::DPadDown,
+                    adapters::ActionId::DPadLeft, adapters::ActionId::DPadRight};
+                constexpr platform::UiCommand commands[] {platform::UiCommand::Up, platform::UiCommand::Down,
+                    platform::UiCommand::Left, platform::UiCommand::Right};
+                for (unsigned i = 0; i < 4; ++i) if (mapping.bindingFor(actions[i]) == control) return commands[i];
+            }
+            return platform::UiCommand::None;
+        }
         const auto* profile = device ? navigationFor(*device) : nullptr;
-        if (!profile) return std::nullopt;
-        if (button == profile->ok) return platform::UiCommand::Select;
-        if (button == profile->back) return platform::UiCommand::Back;
-        if (button == input::PhysicalButton::DPadUp || button == input::PhysicalButton::DPadDown ||
-            button == input::PhysicalButton::DPadLeft || button == input::PhysicalButton::DPadRight ||
-            button == input::PhysicalButton::Guide || button == input::PhysicalButton::Start) return std::nullopt;
+        if (!profile) {
+            if (currentScreen_ == TvScreen::LoadHistory && control.kind == input::PhysicalControlKind::Button &&
+                (control.button == input::PhysicalButton::West || control.button == input::PhysicalButton::North)) return platform::UiCommand::Menu;
+            return std::nullopt;
+        }
+        const bool buttonInput = control.kind == input::PhysicalControlKind::Button;
+        const auto button = control.button;
+        if (buttonInput && button == profile->ok) return platform::UiCommand::Select;
+        if (buttonInput && button == profile->back) return platform::UiCommand::Back;
+        if (buttonInput && profile->menuShortcut.size() == 1 && button == profile->menuShortcut.front()) return platform::UiCommand::Menu;
+        if (buttonInput && currentScreen_ == TvScreen::LoadHistory &&
+            (button == input::PhysicalButton::West || button == input::PhysicalButton::North)) return platform::UiCommand::Menu;
+        constexpr platform::UiCommand directions[] {platform::UiCommand::Up, platform::UiCommand::Down,
+            platform::UiCommand::Left, platform::UiCommand::Right};
+        for (std::size_t i=0;i<profile->dpad.size();++i)
+            if (control == profile->dpad[i]) return directions[i];
+        if (!buttonInput || button == input::PhysicalButton::Guide || button == input::PhysicalButton::Start) return std::nullopt;
         return platform::UiCommand::None;
     });
     coreStorageConfig_->load();
@@ -246,33 +268,27 @@ bool TvFrontendApp::initialize(const LaunchOptions& options, std::string* errorO
         }
     }
 
-    browserView_ = std::make_unique<kitfs::ui::BrowserView>(fileSystem_, makeRetroBlastBrowserTheme());
+    kitfs::ui::BrowserConfig browser;
+    browser.theme = makeRetroBlastBrowserTheme();
+    browser.asyncOperations = !options.hidden;
+    browser.content.actions = kitfs::ui::Actions::FAVOURITES;
+    auto& callbacks = browser.callbacks;
+    callbacks.onOpenFile = [this](kitfs::Resource resource) {
+        handleBrowserFileOpened(std::move(resource));
+    };
+    callbacks.onSelectDirectory = [this](kitfs::Resource directory) {
+        handleBrowserDirectorySelected(std::move(directory));
+    };
+    callbacks.onRequestAddSource = [this] { openAddSourceModal(true); };
+    callbacks.onDiscoveredServerOpened = [this](const kitfs::DiscoveredServer& srv) {
+        statusBanner_ = "CONNECTED TO LAN SERVER: " + srv.name;
+    };
+    callbacks.onRequestClose = [this] {
+        if (currentScreen_ == TvScreen::FileBrowser) popScreen();
+    };
+    callbacks.onCopyPathToClipboard = kit2d::setClipboardText;
+    browserView_ = std::make_unique<kitfs::ui::BrowserView>(fileSystem_, std::move(browser));
     browserView_->prepare();
-    browserView_->controller().setAutoDiscoveryEnabled(true);
-    browserView_->controller().setAsyncOperationsEnabled(!options.hidden);
-    browserView_->controller().setActions(kitfs::ui::Actions::FAVOURITES);
-    browserView_->controller().setCallbacks({
-        .onOpenFile = [this](kitfs::Resource resource) {
-            handleBrowserFileOpened(std::move(resource));
-        },
-        .onSelectDirectory = [this](kitfs::Resource directory) {
-            handleBrowserDirectorySelected(std::move(directory));
-        },
-        .onRequestAddSource = [this]() {
-            openAddSourceModal(true);
-        },
-        .onDiscoveredServerOpened = [this](const kitfs::DiscoveredServer& srv) {
-            statusBanner_ = "CONNECTED TO LAN SERVER: " + srv.name;
-        },
-        .onRequestClose = [this]() {
-            if (currentScreen_ == TvScreen::FileBrowser) {
-                popScreen();
-            }
-        },
-        .onCopyPathToClipboard = [](const std::string& path) -> bool {
-            return SDL_SetClipboardText(path.c_str());
-        }
-    });
 
     scanAllConfiguredCoreFolders();
     libraryIndex_->verifyFilesAndFlagEvicted(&fileSystem_);
@@ -280,7 +296,7 @@ bool TvFrontendApp::initialize(const LaunchOptions& options, std::string* errorO
 
     emulationHost_.setInputCallbacks({
         [this]() {
-            inputRouter_.updateFrame(deviceRegistry_, portAssigner_, profileMemory_);
+            if (!loadingInProgress_.load()) inputRouter_.updateFrame(deviceRegistry_, portAssigner_, profileMemory_);
         },
         [this](unsigned port, unsigned device, unsigned index, unsigned id) {
             return inputRouter_.queryLibretroInput(port, device, index, id);
@@ -299,25 +315,14 @@ bool TvFrontendApp::initialize(const LaunchOptions& options, std::string* errorO
         } else {
             const std::string ext = std::filesystem::path(res->name()).extension().string();
             const auto* adapter = registry_.findAdapterByExtension(ext);
-            if (storage::isZipRom(res->name())) {
-                adapter = nullptr;
-                auto entries = res->listArchiveEntries();
-                if (entries) for (const auto& member : *entries) {
-                    const auto memberExtension = std::filesystem::path(member.path).extension().string();
-                    if (!storage::isZipRom(member.path)) {
-                        if (const auto* candidate = registry_.findAdapterByExtension(memberExtension)) {
-                            if (adapter && adapter != candidate) { adapter = nullptr; break; }
-                            adapter = candidate;
-                        }
-                    }
-                }
-            }
             const adapters::ConsoleId console = adapter ? adapter->profile().id : adapters::ConsoleId::Nes;
             storage::LibraryGameEntry entry;
             entry.identity = storage::describeRomResource(*res, console);
             entry.coreId = adapter ? adapter->profile().defaultCoreId : "fceumm";
             const bool headless = options_.headlessFrames > 0;
-            if (prepareGameLaunch(entry, !headless) && headless) startLoadedGameSession();
+            prepareGameLaunch(entry, !headless, storage::isZipRom(res->name()));
+            // Batch/headless launches have no interactive loading UI to service.
+            if (headless) while (isLoading()) { updateLoading(); std::this_thread::yield(); }
         }
     }
 
@@ -424,6 +429,7 @@ void TvFrontendApp::scanAllConfiguredCoreFolders() {
 }
 
 bool TvFrontendApp::isTextEntryActive() const noexcept {
+    if (saveDialog_.mode == SaveDialogState::Mode::Name) return true;
     if (currentScreen_ == TvScreen::Cheats && cheatsFocusOnKeyboard_) return true;
     if ((currentScreen_ == TvScreen::FileBrowser || currentScreen_ == TvScreen::CoreSettings) &&
         addSourceModal_.open && !addSourceModal_.oskOpen) {
@@ -434,15 +440,7 @@ bool TvFrontendApp::isTextEntryActive() const noexcept {
             addSourceModal_.focusedField == AddSourceModalState::Field::Domain;
     }
     if (currentScreen_ == TvScreen::FileBrowser && browserView_) {
-        const auto& ctrl = browserView_->controller();
-        if (ctrl.focusPane() == kitfs::ui::FocusPane::CredentialsModal &&
-            ctrl.credentialsDialog().has_value() &&
-            !ctrl.credentialsDialog()->oskOpen) {
-            const auto f = ctrl.credentialsDialog()->focusedField;
-            return f == kitfs::ui::CredentialsDialogState::Field::Username ||
-                f == kitfs::ui::CredentialsDialogState::Field::Password ||
-                f == kitfs::ui::CredentialsDialogState::Field::Domain;
-        }
+        return browserView_->controller().wantsTextInput();
     }
     return false;
 }
@@ -460,13 +458,22 @@ int TvFrontendApp::run() {
         );
         lastTick = now;
 
-        const auto events = platform_.pollEvents(deviceRegistry_, isTextEntryActive());
-        if (events.quitRequested || emulationHost_.isShutdownRequested()) {
-            running_ = false;
-            break;
+        const auto keyboardMode = currentScreen_ == TvScreen::Playing ? platform::KeyboardInputMode::Gameplay :
+            currentScreen_ == TvScreen::ControlsWizard && mappingWizard_.targetDevice().kind == input::ControllerKind::Keyboard &&
+                (mappingWizard_.state() != input::WizardState::Review || mappingWizard_.awaitingRelease())
+                ? platform::KeyboardInputMode::Capture : platform::KeyboardInputMode::Menus;
+        const auto events = platform_.pollEvents(deviceRegistry_, isTextEntryActive(), keyboardMode);
+        if (events.input.quitRequested || (!isLoading() && emulationHost_.isShutdownRequested())) {
+            if (isLoading()) {
+                exitAfterLoading_ = true;
+                if (loadingStage_.load() != LoadStage::Cancelling) cancelLoading_.store(true);
+            } else { running_ = false; break; }
         }
 
-        if (events.enteredBackground) {
+        if (events.input.enteredForeground) loadingBackgrounded_ = false;
+        if (events.input.enteredBackground) {
+            menuNavigationRepeat_.reset();
+            if (isLoading()) loadingBackgrounded_ = true;
             mappingWizard_.resetCapture();
             navigationWizard_.resetCapture();
             if (currentScreen_ == TvScreen::Playing) {
@@ -485,51 +492,56 @@ int TvFrontendApp::run() {
         for (const auto& device : events.connectedDevices) dispatchDeviceConnected(device);
 
         if (currentScreen_ == TvScreen::FileBrowser && browserView_) {
-            browserView_->controller().setNavigationHeld(addSourceModal_.open ? 0 : events.verticalNavigation);
+            // Directional repeat is shared by every menu, including browser modals.
+            browserView_->controller().setNavigationHeld(0);
             browserView_->tick(dt);
         }
 
+        if (saveDialog_.mode == SaveDialogState::Mode::Name) {
+            for (char ch : events.text.typedChars) typeSaveName(ch);
+            if (events.text.backspacePressed) backspaceSaveName();
+        }
         if (currentScreen_ == TvScreen::Cheats && cheatsFocusOnKeyboard_) {
-            for (char ch : events.typedChars) gameGenieKeyboard_.typeCharacter(ch);
-            if (events.backspacePressed) gameGenieKeyboard_.backspace();
+            for (char ch : events.text.typedChars) gameGenieKeyboard_.typeCharacter(ch);
+            if (events.text.backspacePressed) gameGenieKeyboard_.backspace();
         }
         if ((currentScreen_ == TvScreen::FileBrowser || currentScreen_ == TvScreen::CoreSettings) &&
             addSourceModal_.open) {
-            for (char ch : events.typedChars) {
+            for (char ch : events.text.typedChars) {
                 handleAddSourceTextChar(ch);
             }
-            if (events.backspacePressed) {
+            if (events.text.backspacePressed) {
                 handleAddSourceBackspace();
             }
-            for (const auto& ptr : events.pointerEvents) {
-                handleAddSourceModalPointer(ptr);
+            for (const auto& ptr : events.input.pointerEvents) {
+                if (const auto* click = std::get_if<kit2d::PointerEvent>(&ptr)) handleAddSourceModalPointer(*click);
             }
         } else if (currentScreen_ == TvScreen::FileBrowser && browserView_) {
-            for (char ch : events.typedChars) {
+            for (char ch : events.text.typedChars) {
                 browserView_->controller().handleTextInput(ch);
             }
-            if (events.backspacePressed) {
+            if (events.text.backspacePressed) {
                 browserView_->controller().handleTextBackspace();
             }
-            for (const auto& t : events.touchEvents) {
-                kitfs::ui::TouchPhase phase = kitfs::ui::TouchPhase::Down;
-                switch (t.phase) {
-                case platform::PlatformTouchPhase::Down: phase = kitfs::ui::TouchPhase::Down; break;
-                case platform::PlatformTouchPhase::Move: phase = kitfs::ui::TouchPhase::Move; break;
-                case platform::PlatformTouchPhase::Up: phase = kitfs::ui::TouchPhase::Up; break;
-                case platform::PlatformTouchPhase::Cancel: phase = kitfs::ui::TouchPhase::Cancel; break;
-                }
-                browserView_->handleTouchInput(phase, t.x, t.y, &uiViewport_);
-            }
-            for (const auto& ptr : events.pointerEvents) {
-                browserView_->handlePointerInput(
-                    ptr.x, ptr.y, ptr.leftClick, ptr.rightClick, ptr.scrollY, &uiViewport_
-                );
-            }
+            for (const auto& event : events.input.pointerEvents) browserView_->handleInput(event, &uiViewport_);
         }
 
+        const auto inputScreen = currentScreen_;
+        const auto inputDialog = saveDialog_.mode;
+        const bool repeatEnabled = !events.input.enteredBackground &&
+            currentScreen_ != TvScreen::Playing && currentScreen_ != TvScreen::Loading &&
+            currentScreen_ != TvScreen::NavigationSetup && currentScreen_ != TvScreen::ControlsWizard;
+        const auto repeats = menuNavigationRepeat_.update(events.heldDirections, events.uiEvents, now, repeatEnabled);
         dispatchControllerInputBatch(events.wizardEvents, events.uiEvents);
-        updateControllerMapping();
+        if (currentScreen_ == inputScreen && saveDialog_.mode == inputDialog) {
+            for (const auto& event : repeats) {
+                handleUiEvent(event);
+                if (currentScreen_ != inputScreen || saveDialog_.mode != inputDialog) break;
+            }
+        }
+        updateControllerMapping(now, dt);
+        updateLoading();
+        if (exitAfterLoading_ && !isLoading()) { running_ = false; break; }
 
         if (currentScreen_ == TvScreen::Playing) {
             if (inputRouter_.consumePauseRequest()) {
@@ -539,9 +551,6 @@ int TvFrontendApp::run() {
                 pauseMenuIndex_ = 0;
                 pushScreen(TvScreen::PauseMenu);
             } else {
-                if (emulationHost_.videoBuffer().copyLatest(scratchVideoFrame_, lastPresentedFrame_)) {
-                    platform_.uploadEmulatorFrame(scratchVideoFrame_);
-                }
                 platform_.pumpAudio(emulationHost_.audioBuffer());
             }
         }
@@ -552,7 +561,7 @@ int TvFrontendApp::run() {
         if (options_.headlessFrames > 0 && framesExecuted >= options_.headlessFrames) {
             running_ = false;
         } else {
-            SDL_Delay(16);
+            kit2d::delay(16);
         }
     }
 
@@ -561,6 +570,13 @@ int TvFrontendApp::run() {
 }
 
 void TvFrontendApp::shutdown() {
+    cancelLoading_.store(true);
+    if (loadingFuture_.valid()) {
+        loadingFuture_.wait();
+        auto result = loadingFuture_.get();
+        if (result.prepared) preparedRom_ = std::move(result.prepared);
+    }
+    loadingInProgress_.store(false);
     if (emulationHost_.state() != host::HostState::Idle) {
         emulationHost_.pause();
         saveActiveBatteryRam();
@@ -574,18 +590,24 @@ void TvFrontendApp::shutdown() {
         libraryIndex_->saveIndex();
     }
     browserView_.reset();
+    savePreview_ = {};
+    savePreviewId_.clear();
     fileSystem_.disconnectAll();
     platform_.shutdown();
     running_ = false;
 }
 
 void TvFrontendApp::pushScreen(TvScreen screen) {
+    closeSaveDialog();
+    menuNavigationRepeat_.reset();
     if (currentScreen_ == TvScreen::ControlsWizard) mappingWizard_.resetCapture();
     screenStack_.push_back(currentScreen_);
     currentScreen_ = screen;
 }
 
 void TvFrontendApp::popScreen() {
+    closeSaveDialog();
+    menuNavigationRepeat_.reset();
     if (screenStack_.empty()) {
         currentScreen_ = TvScreen::ConsoleLibrary;
         return;
@@ -595,6 +617,8 @@ void TvFrontendApp::popScreen() {
 }
 
 void TvFrontendApp::setRootScreen(TvScreen screen) {
+    closeSaveDialog();
+    menuNavigationRepeat_.reset();
     screenStack_.clear();
     currentScreen_ = screen;
 }
@@ -617,12 +641,15 @@ void TvFrontendApp::openFileBrowser(
 
     std::vector<std::string> extensions;
     for (const auto candidate : registry_.registeredConsoles())
-        if (!console || *console == candidate)
+        if (!console || *console == candidate || (adapters::isGameBoyFamily(*console) && adapters::isGameBoyFamily(candidate)))
             if (const auto* adapter = registry_.findAdapter(candidate))
                 extensions.insert(extensions.end(), adapter->profile().supportedExtensions.begin(),
                                   adapter->profile().supportedExtensions.end());
-    ctrl.setFileFilter({kitfs::ui::Filter::NONE, std::move(extensions)});
-    ctrl.setCustomActions({{"play", "Play", [this](kitfs::Resource file) { handleBrowserFileOpened(std::move(file)); }}});
+    ctrl.setOptions({
+        .actions = kitfs::ui::Actions::FAVOURITES,
+        .filter = {kitfs::ui::Filter::NONE, std::move(extensions)},
+        .customActions = {{"play", "Play", [this](kitfs::Resource file) { handleBrowserFileOpened(std::move(file)); }}}
+    });
 
     if (console.has_value()) {
         std::string title = std::string(adapters::consoleDisplayName(*console)) + " / BROWSE FILES";
@@ -684,11 +711,14 @@ void TvFrontendApp::openCoreRomsFolderPicker(const std::string& coreId) {
 
     auto& ctrl = browserView_->controller();
     ctrl.setMode(kitfs::ui::BrowserMode::SelectDirectory);
-    ctrl.setCustomActions({});
-    ctrl.setFileFilter(kitfs::ui::Filter::NONE);
+    ctrl.setOptions({
+        .actions = kitfs::ui::Actions::FAVOURITES,
+        .filter = kitfs::ui::Filter::NONE,
+        .customActions = {}
+    });
     ctrl.setHeaderTitle(
         "SET ROMS FOLDER: " + coreDesc->displayName + " (" +
-        adapters::consoleDisplayName(coreDesc->console) + ")"
+        adapters::consoleMenuName(coreDesc->console) + ")"
     );
     ctrl.setSelectDirectoryLabel("Set as " + coreDesc->displayName + " ROMs Folder");
 
@@ -773,44 +803,44 @@ bool TvFrontendApp::setCoreRomsFolderAndScan(
         return false;
     }
 
+    const std::vector<adapters::ConsoleId> consoles = adapters::isGameBoyFamily(coreDesc->console)
+        ? std::vector<adapters::ConsoleId>(adapters::kGameBoyConsoles.begin(), adapters::kGameBoyConsoles.end())
+        : std::vector<adapters::ConsoleId>{coreDesc->console};
     std::string cfgErr;
-    if (!coreStorageConfig_->setCoreRomsFolder(coreDesc->coreId, folderUriOrPath, &cfgErr)) {
-        if (errorOut) {
-            *errorOut = cfgErr;
+    for (const auto console : consoles) {
+        const auto* targetCore = adapters::isGameBoyFamily(console) ? registry_.defaultCoreForConsole(console) : coreDesc;
+        if (!targetCore || !coreStorageConfig_->setCoreRomsFolder(targetCore->coreId, folderUriOrPath, &cfgErr)) {
+            if (errorOut) *errorOut = cfgErr;
+            statusBanner_ = "INVALID FOLDER URI: " + cfgErr;
+            return false;
         }
-        statusBanner_ = "INVALID FOLDER URI: " + cfgErr;
+    }
+    if (!coreStorageConfig_->save(&cfgErr)) {
+        if (errorOut) *errorOut = cfgErr;
+        statusBanner_ = "SOURCE SAVE FAILED: " + cfgErr;
         return false;
     }
-    coreStorageConfig_->save();
-
-    const std::string normalizedUri = coreStorageConfig_->effectiveCoreRomsFolderUri(
-        coreDesc->coreId,
-        coreDesc->console
-    );
-    const auto scan = libraryIndex_->scanCoreFolder(
-        fileSystem_,
-        coreDesc->console,
-        coreDesc->coreId,
-        normalizedUri,
-        *adapter,
-        *saveManager_,
-        /*replaceExistingForCore=*/true
-    );
+    const auto normalizedUri = coreStorageConfig_->effectiveCoreRomsFolderUri(coreDesc->coreId, coreDesc->console);
+    std::size_t scannedCount = 0;
+    for (const auto console : consoles) {
+        const auto* targetCore = adapters::isGameBoyFamily(console) ? registry_.defaultCoreForConsole(console) : coreDesc;
+        const auto scan = libraryIndex_->scanCoreFolder(fileSystem_, console, targetCore->coreId,
+            normalizedUri, *registry_.findAdapter(console), *saveManager_, true);
+        if (!scan.succeeded) {
+            libraryIndex_->saveIndex();
+            if (errorOut) *errorOut = scan.errorMessage;
+            statusBanner_ = coreDesc->displayName + " FOLDER SAVED (SCAN ERROR: " + scan.errorMessage + ")";
+            return false;
+        }
+        scannedCount += scan.scannedCount;
+    }
     libraryIndex_->saveIndex();
-
-    if (!scan.succeeded) {
-        if (errorOut) {
-            *errorOut = scan.errorMessage;
-        }
-        statusBanner_ = coreDesc->displayName + " FOLDER SAVED (SCAN ERROR: " + scan.errorMessage + ")";
-        return false;
-    }
 
     gameListIndex_ = 0;
     gameListScroll_ = 0;
     statusBanner_ = coreDesc->displayName + " ROMS FOLDER SET: " +
-        formatDisplayUri(normalizedUri) + " (" + std::to_string(scan.scannedCount) +
-        (scan.scannedCount == 1 ? " GAME)" : " GAMES)");
+        formatDisplayUri(normalizedUri) + " (" + std::to_string(scannedCount) +
+        (scannedCount == 1 ? " GAME)" : " GAMES)");
     return true;
 }
 
@@ -1033,9 +1063,18 @@ std::vector<TvFrontendApp::CoreSettingsRow> TvFrontendApp::buildCoreSettingsRows
     return rows;
 }
 
-void TvFrontendApp::updateControllerMapping(input::MappingWizard::TimePoint now) {
-    if (currentScreen_ == TvScreen::ControlsWizard) mappingWizard_.tick(now);
+void TvFrontendApp::updateControllerMapping(input::MappingWizard::TimePoint now, float elapsedSeconds) {
+    if (currentScreen_ == TvScreen::ControlsWizard) {
+        mappingWizard_.tick(now);
+        finishControlsMappingIfReady();
+    }
     if (currentScreen_ == TvScreen::NavigationSetup && navigationController_) navigationWizard_.tick(now);
+    if (currentScreen_ == TvScreen::ControlsWizard || controllerTilt_ > 0) {
+        const auto prompt = currentScreen_ == TvScreen::ControlsWizard && !keyboardSetup_
+            ? mappingWizard_.currentAction() : std::nullopt;
+        controllerTilt_ = ControllerDiagram::advanceTilt(controllerTilt_, elapsedSeconds, selectedConsole_,
+            prompt ? std::optional{prompt->id} : std::nullopt);
+    }
 }
 
 void TvFrontendApp::dispatchControllerInputBatch(const std::vector<input::WizardCaptureEvent>& captures,
@@ -1043,7 +1082,6 @@ void TvFrontendApp::dispatchControllerInputBatch(const std::vector<input::Wizard
     const bool wizard = currentScreen_ == TvScreen::ControlsWizard;
     const bool capturingController = wizard && mappingWizard_.state() != input::WizardState::Review;
     const bool capturingNavigation = currentScreen_ == TvScreen::NavigationSetup;
-    mappingReviewHandled_ = false;
     if (wizard || capturingNavigation) {
         for (const auto& event : captures) dispatchControllerEvent(event);
     }
@@ -1051,7 +1089,7 @@ void TvFrontendApp::dispatchControllerInputBatch(const std::vector<input::Wizard
         if (wizard && currentScreen_ != TvScreen::ControlsWizard) continue;
         if (capturingNavigation && (currentScreen_ != TvScreen::NavigationSetup || !command.fromRemoteOrKeyboard)) continue;
         if (wizard && !command.fromRemoteOrKeyboard) {
-            if (currentScreen_ != TvScreen::ControlsWizard || mappingReviewHandled_) continue;
+            if (currentScreen_ != TvScreen::ControlsWizard) continue;
             if (capturingController) continue;
         }
         handleUiEvent(command);
@@ -1063,7 +1101,8 @@ void TvFrontendApp::dispatchUiEvent(const platform::PlatformUiEvent& ev) {
 }
 
 void TvFrontendApp::dispatchTextChar(char ch) {
-    if ((currentScreen_ == TvScreen::FileBrowser || currentScreen_ == TvScreen::CoreSettings) &&
+    if (saveDialog_.mode == SaveDialogState::Mode::Name) typeSaveName(ch);
+    else if ((currentScreen_ == TvScreen::FileBrowser || currentScreen_ == TvScreen::CoreSettings) &&
         addSourceModal_.open) {
         handleAddSourceTextChar(ch);
     } else if (currentScreen_ == TvScreen::Cheats && cheatsFocusOnKeyboard_) {
@@ -1074,7 +1113,8 @@ void TvFrontendApp::dispatchTextChar(char ch) {
 }
 
 void TvFrontendApp::dispatchBackspace() {
-    if ((currentScreen_ == TvScreen::FileBrowser || currentScreen_ == TvScreen::CoreSettings) &&
+    if (saveDialog_.mode == SaveDialogState::Mode::Name) backspaceSaveName();
+    else if ((currentScreen_ == TvScreen::FileBrowser || currentScreen_ == TvScreen::CoreSettings) &&
         addSourceModal_.open) {
         handleAddSourceBackspace();
     } else if (currentScreen_ == TvScreen::Cheats && cheatsFocusOnKeyboard_) {
@@ -1089,7 +1129,11 @@ void TvFrontendApp::renderSingleFrame() {
 }
 
 void TvFrontendApp::handleUiEvent(const platform::PlatformUiEvent& ev) {
+    if (saveDialog_.mode != SaveDialogState::Mode::None) { handleSaveDialogInput(ev); return; }
     switch (currentScreen_) {
+    case TvScreen::Loading:
+        if (ev.command == platform::UiCommand::Back && loadingStage_.load() != LoadStage::Cancelling) cancelLoading_.store(true);
+        break;
     case TvScreen::ConsoleLibrary: handleConsoleLibraryInput(ev); break;
     case TvScreen::ConsoleMenu: handleConsoleMenuInput(ev); break;
     case TvScreen::ConsoleGames:
@@ -1159,7 +1203,24 @@ void TvFrontendApp::handleConsoleLibraryInput(const platform::PlatformUiEvent& e
 }
 
 std::vector<storage::LibraryGameEntry> TvFrontendApp::currentGameList() const {
-    return currentScreen_ == TvScreen::ArchiveGames ? archiveGames_ : libraryIndex_->gamesForConsole(selectedConsole_);
+    if (currentScreen_ == TvScreen::ArchiveGames) return archiveGames_;
+    if (!adapters::isGameBoyFamily(selectedConsole_)) return libraryIndex_->gamesForConsole(selectedConsole_);
+    std::vector<storage::LibraryGameEntry> games;
+    for (const auto console : adapters::kGameBoyConsoles) {
+        auto entries = libraryIndex_->gamesForConsole(console);
+        games.insert(games.end(), entries.begin(), entries.end());
+    }
+    std::unordered_set<std::string> expandedArchives, seen;
+    for (const auto& game : games)
+        if (!game.identity.archiveMember.empty()) expandedArchives.insert(game.identity.effectiveUri());
+    std::vector<storage::LibraryGameEntry> combined;
+    for (const auto& game : games) {
+        const auto uri = game.identity.effectiveUri();
+        if (game.identity.archiveMember.empty() && expandedArchives.contains(uri)) continue;
+        if (seen.insert(uri + "\n" + game.identity.archiveMember).second) combined.push_back(game);
+    }
+    std::sort(combined.begin(), combined.end(), [](const auto& a, const auto& b) { return a.title() < b.title(); });
+    return combined;
 }
 
 void TvFrontendApp::handleConsoleGamesInput(const platform::PlatformUiEvent& ev) {
@@ -1644,7 +1705,7 @@ void TvFrontendApp::handleAddSourceModalInput(const platform::PlatformUiEvent& e
     }
 }
 
-void TvFrontendApp::handleAddSourceModalPointer(const platform::PlatformPointerEvent& ptr) {
+void TvFrontendApp::handleAddSourceModalPointer(const kit2d::PointerEvent& ptr) {
     if (!addSourceModal_.open || !ptr.leftClick) {
         return;
     }
@@ -1806,7 +1867,7 @@ void TvFrontendApp::handleAssignControllersInput(const platform::PlatformUiEvent
 
     if (ev.command == platform::UiCommand::Start || ev.command == platform::UiCommand::Select) {
         if (!portAssigner_.canStartGame()) {
-            statusBanner_ = "ASSIGN A GAMEPAD TO PLAYER 1 TO PLAY";
+            statusBanner_ = "ASSIGN A CONTROLLER OR KEYBOARD TO PLAYER 1";
             return;
         }
         if (activeGame_.has_value()) {
@@ -1851,6 +1912,27 @@ bool TvFrontendApp::confirmControlsMapping() {
     }
     auto updated = profileMemory_;
     updated.upsert(mappingWizard_.workingProfile());
+    const auto& source = mappingWizard_.workingProfile();
+    if (adapters::isGameBoyFamily(source.console)) {
+        for (const auto console : adapters::kGameBoyConsoles) {
+            if (console == source.console) continue;
+            auto target = profileMemory_.resolve(console, mappingWizard_.targetDevice(), source.gameId);
+            target.controllerTypeKey = source.controllerTypeKey;
+            target.individualDeviceKey = source.individualDeviceKey;
+            target.gameId = source.gameId;
+            for (const auto& action : mappingWizard_.actions()) {
+                if (const auto binding = source.bindingFor(action.id)) target.bindings[action.id] = *binding;
+                else target.bindings.erase(action.id);
+            }
+            if (mappingWizard_.section() != input::MappingSection::Buttons) {
+                target.calibration = source.calibration;
+                target.analogEnabled = source.analogEnabled;
+                target.analogDpadEnabled = source.analogDpadEnabled;
+            }
+            if (mappingWizard_.section() != input::MappingSection::Analog) target.turboSpeed = source.turboSpeed;
+            updated.upsert(std::move(target));
+        }
+    }
     std::string error;
     if (!profileStore_->saveProfiles(updated.allProfiles(), &error)) {
         statusBanner_ = "CONTROLLER SAVE FAILED: " + error;
@@ -1863,26 +1945,25 @@ bool TvFrontendApp::confirmControlsMapping() {
     return true;
 }
 
-std::string TvFrontendApp::controlsConfirmationLabel() const {
-    const auto& device = mappingWizard_.targetDevice();
-    const auto* navigation = navigationFor(device);
-    const auto ok = input::PhysicalControl::fromButton(navigation ? navigation->ok : input::PhysicalButton::South);
-    std::string label = "PRESS " + ok.displayLabel(device.controllerTypeKey) + " (OK)";
-    const auto select = mappingWizard_.workingProfile().bindingFor(adapters::ActionId::Select);
-    if (select && *select != ok) label += " OR " + select->displayLabel(device.controllerTypeKey) + " (SELECT)";
-    return label + " / ENTER TO SAVE";
+void TvFrontendApp::finishControlsMappingIfReady() {
+    if (currentScreen_ != TvScreen::ControlsWizard) return;
+    if (mappingWizard_.state() != input::WizardState::Review) {
+        mappingAutoSaveAttempted_ = false;
+        return;
+    }
+    if (mappingWizard_.awaitingRelease() || mappingAutoSaveAttempted_) return;
+    // Save once after release. A failed disk write can be retried explicitly
+    // without hammering storage on every UI frame.
+    mappingAutoSaveAttempted_ = true;
+    confirmControlsMapping();
 }
 
 void TvFrontendApp::handleControlsWizardInput(const platform::PlatformUiEvent& ev) {
     if (!ev.fromRemoteOrKeyboard && ev.sourceDeviceId != mappingWizard_.targetDevice().runtimeId) return;
     if (!ev.fromRemoteOrKeyboard && mappingWizard_.state() != input::WizardState::Review) return;
     if (ev.command == platform::UiCommand::Back) {
-        if (mappingWizard_.state() == input::WizardState::Review) {
-            mappingWizard_.goBack();
-        } else {
-            mappingWizard_.cancel();
-            popScreen();
-        }
+        mappingWizard_.cancel();
+        popScreen();
         return;
     }
 
@@ -1909,6 +1990,7 @@ void TvFrontendApp::handleControlsWizardInput(const platform::PlatformUiEvent& e
     } else if (ev.command == platform::UiCommand::Left && ev.fromRemoteOrKeyboard) {
         mappingWizard_.goBack();
     }
+    finishControlsMappingIfReady();
 }
 
 void TvFrontendApp::handleCheatsInput(const platform::PlatformUiEvent& ev) {
@@ -2017,148 +2099,6 @@ void TvFrontendApp::handleDisconnectPromptInput(const platform::PlatformUiEvent&
     }
 }
 
-bool TvFrontendApp::prepareGameLaunch(
-    const storage::LibraryGameEntry& game,
-    bool showAssignmentFirst
-) {
-    activeGame_ = game;
-    preparedRom_.reset();
-    selectedConsole_ = game.identity.console;
-    const auto* adapter = registry_.findAdapter(selectedConsole_);
-    const auto* core = game.coreId.empty() ? registry_.defaultCoreForConsole(selectedConsole_) : registry_.findCore(game.coreId);
-    if (!adapter || !core) { statusBanner_ = "NO CONSOLE CORE CONFIGURED"; return false; }
-    auto resource = fileSystem_.resolve(game.identity.effectiveUri());
-    if (!resource) { statusBanner_ = resource.error().message; return false; }
-    std::string member = game.identity.archiveMember;
-    if (storage::isZipRom(resource->name())) {
-        if (!romArchive_ || romArchiveUri_ != resource->uriString()) {
-            auto archive = storage::openRomArchive(*resource, selectedConsole_);
-            if (!archive) {
-                if (archive.error().isAuthError()) openFileBrowserForLaunchAuth(resource->uri());
-                else statusBanner_ = "ZIP OPEN FAILED: " + archive.error().message;
-                return false;
-            }
-            romArchive_ = std::move(*archive);
-            romArchiveUri_ = resource->uriString();
-        }
-        if (member.empty() && romArchive_->members.size() > 1) {
-            archiveGames_.clear();
-            for (const auto& path : romArchive_->members) {
-                storage::LibraryGameEntry entry;
-                entry.identity = storage::describeRomResource(*resource, selectedConsole_, 0, path);
-                entry.coreId = core->coreId;
-                archiveGames_.push_back(entry);
-                libraryIndex_->upsertGame(std::move(entry));
-            }
-            libraryIndex_->saveIndex();
-            gameListIndex_ = gameListScroll_ = 0;
-            pushScreen(TvScreen::ArchiveGames);
-            return false;
-        }
-        if (member.empty()) member = romArchive_->members.front();
-    } else { romArchive_.reset(); romArchiveUri_.clear(); }
-    if (!loadSelectedCore(*core)) return false;
-    const bool needsFile = emulationHost_.requiresContentFile(member.empty() ? resource->name() : member);
-    std::optional<std::string> virtualPath;
-    if (needsFile && !resource->uri().isLocal() && !storage::isZipRom(resource->name()))
-        virtualPath = emulationHost_.resourcePath(*resource);
-    auto prepared = virtualPath ? kitfs::Result<storage::PreparedRom>(storage::PreparedRom{})
-        : storage::prepareRomResource(*resource, selectedConsole_, member, needsFile, romArchive_);
-    if (virtualPath) prepared->playablePath = *virtualPath;
-    if (!prepared) {
-        if (prepared.error().isAuthError()) openFileBrowserForLaunchAuth(resource->uri());
-        else statusBanner_ = "ROM READ FAILED: " + prepared.error().message;
-        return false;
-    }
-    activeGame_->identity = storage::identifyPreparedRom(*prepared, *resource, selectedConsole_);
-    activeGame_->coreId = core->coreId;
-    activeGame_->resumeAvailable = saveManager_->hasAnySaveState(selectedConsole_, activeGame_->identity.gameId);
-    libraryIndex_->upsertGame(*activeGame_);
-    libraryIndex_->saveIndex();
-    preparedRom_ = std::move(*prepared);
-
-    portAssigner_.configure(
-        adapter->portCountForGame(false),
-        adapter->profile().supportsTvRemote,
-        deviceRegistry_.connectedDevices()
-    );
-    portAssigner_.prepopulatePreferences(
-        profileStore_->loadPortPreferences(selectedConsole_, activeGame_->identity.gameId)
-    );
-
-    activeGameCheats_ = cheatStore_->loadGameCheats(selectedConsole_, activeGame_->identity.gameId);
-    if (showAssignmentFirst) {
-        pushScreen(TvScreen::AssignControllers);
-    }
-    return true;
-}
-
-bool TvFrontendApp::startLoadedGameSession() {
-    if (!activeGame_.has_value()) {
-        return false;
-    }
-    const auto* adapter = registry_.findAdapter(selectedConsole_);
-    const adapters::CoreDescriptor* coreDesc = nullptr;
-    if (!activeGame_->coreId.empty()) {
-        coreDesc = registry_.findCore(activeGame_->coreId);
-    }
-    if (!coreDesc) {
-        coreDesc = registry_.defaultCoreForConsole(selectedConsole_);
-    }
-    if (!adapter || !coreDesc) {
-        statusBanner_ = "CORE CONFIGURATION MISSING";
-        return false;
-    }
-
-    if (!preparedRom_) {
-        const auto game = *activeGame_;
-        if (!prepareGameLaunch(game, false)) return false;
-    }
-    std::string err;
-    if (!emulationHost_.loadRom(preparedRom_->path().string(), preparedRom_->bytes, &err)) {
-        statusBanner_ = "ROM LOAD FAILED: " + err;
-        preparedRom_.reset();
-        emulationHost_.unloadCore();
-        return false;
-    }
-    preparedRom_->bytes.clear();
-    preparedRom_->bytes.shrink_to_fit();
-    romArchive_.reset();
-    romArchiveUri_.clear();
-    activeCoreId_ = coreDesc->coreId;
-    for (unsigned port = 0; port < adapter->profile().maxPorts; ++port)
-        emulationHost_.setControllerPortDevice(port, adapter->profile().libretroControllerDevice);
-    inputRouter_.configureSession(*adapter, activeGame_->identity.gameId);
-
-    // Restore battery save RAM if present.
-    const auto savedRam = saveManager_->readBatterySave(selectedConsole_, activeGame_->identity.gameId);
-    if (!savedRam.empty()) {
-        emulationHost_.writeSaveRam(savedRam);
-    }
-
-    // Apply persisted game cheats automatically after core init.
-    std::vector<std::string> cheatErrors;
-    emulationHost_.applyCheatGroups(activeGameCheats_, &cheatErrors);
-    if (!cheatErrors.empty()) {
-        statusBanner_ = cheatErrors.front();
-    }
-
-    const auto timing = emulationHost_.timingInfo();
-    platform_.configureAudio(timing.sampleRateHz);
-    platform_.setAudioPaused(false);
-
-    libraryIndex_->recordPlayed(
-        activeGame_->identity.gameId,
-        nowUnixSeconds(),
-        saveManager_->hasAnySaveState(selectedConsole_, activeGame_->identity.gameId)
-    );
-    libraryIndex_->saveIndex();
-
-    lastPresentedFrame_ = 0;
-    setRootScreen(TvScreen::Playing);
-    return emulationHost_.start();
-}
-
 void TvFrontendApp::openControlsWizardFromCurrentContext(input::DeviceRuntimeId sourceDeviceId) {
     if (!registry_.findAdapter(selectedConsole_)) return;
     setupController_.reset();
@@ -2167,6 +2107,9 @@ void TvFrontendApp::openControlsWizardFromCurrentContext(input::DeviceRuntimeId 
         if (device && device->kind == input::ControllerKind::Gamepad) setupController_ = *device;
     }
     controllerSetupSection_ = 0;
+    controllerTilt_ = 0;
+    keyboardSetup_ = !setupController_ && deviceRegistry_.isConnected(input::kKeyboardControllers[0]);
+    if (keyboardSetup_) setupController_ = deviceRegistry_.findIdentity(input::kKeyboardControllers[0]);
     pushScreen(TvScreen::ControllerSetup);
 }
 
@@ -2209,6 +2152,7 @@ bool TvFrontendApp::saveHistoryEntry() {
 
     storage::SaveStateRecord record;
     record.metadata.coreId = activeCoreId_;
+    record.metadata.coreVersion = emulationHost_.coreVersion();
     record.metadata.gameId = activeGame_->identity.gameId;
     record.metadata.romSha256 = activeGame_->identity.contentSha256;
     record.metadata.timestampUnix = nowUnixSeconds();
@@ -2227,6 +2171,9 @@ bool TvFrontendApp::saveHistoryEntry() {
     libraryIndex_->recordPlayed(activeGame_->identity.gameId, nowUnixSeconds(), true);
     libraryIndex_->saveIndex();
     statusBanner_ = "SAVED NEW ENTRY " + std::to_string(*entry + 1);
+    const auto history = saveManager_->listSaveStateSlots(selectedConsole_, activeGame_->identity.gameId);
+    const auto saved = std::find_if(history.begin(), history.end(), [&](const auto& item) { return item.slotIndex == *entry; });
+    if (saved != history.end()) lastSavedEntry_ = *saved;
     return true;
 }
 
@@ -2272,6 +2219,9 @@ void TvFrontendApp::exitGameToLibrary() {
 }
 
 void TvFrontendApp::renderFrame() {
+    if (currentScreen_ == TvScreen::Playing &&
+        emulationHost_.videoBuffer().copyLatest(scratchVideoFrame_, lastPresentedFrame_))
+        platform_.uploadEmulatorFrame(scratchVideoFrame_);
     auto& g = platform_.graphics();
     const auto outSize = platform_.outputSize();
     const int w = outSize.x > 0 ? outSize.x : kUiWidth;
@@ -2282,6 +2232,7 @@ void TvFrontendApp::renderFrame() {
     g.clear();
 
     switch (currentScreen_) {
+    case TvScreen::Loading: renderLoading(g, w, h); break;
     case TvScreen::ConsoleLibrary: renderConsoleLibrary(g, w, h); break;
     case TvScreen::ConsoleMenu: renderConsoleMenu(g, w, h); break;
     case TvScreen::ConsoleGames:
@@ -2317,6 +2268,7 @@ void TvFrontendApp::renderFrame() {
         break;
     }
 
+    if (saveDialog_.mode != SaveDialogState::Mode::None) renderSaveDialog(g, w, h);
     if (!statusBanner_.empty()) {
         g.setColor(18, 36, 56, 235);
         g.fillRect({ 40, h - 48, w - 80, 40 });
@@ -2334,7 +2286,7 @@ void TvFrontendApp::renderConsoleLibrary(kit2d::Graphics& g, int w, int h) {
     for (int i = first; i < end; ++i) {
         const int y = layout.rowY(i - first);
         drawCard(g, {64, y, w - 128, layout.rowHeight}, i == consoleListIndex_);
-        BitmapFont::drawText(g, adapters::consoleDisplayName(kLibraryConsoleOrder[static_cast<std::size_t>(i)]),
+        BitmapFont::drawText(g, adapters::consoleMenuName(kLibraryConsoleOrder[static_cast<std::size_t>(i)]),
             86, y + (layout.rowHeight - BitmapFont::kLineHeight) / 2, 241, 245, 249);
     }
     g.setColor(49, 73, 98, 255);
@@ -2346,7 +2298,7 @@ void TvFrontendApp::renderConsoleLibrary(kit2d::Graphics& g, int w, int h) {
 }
 
 void TvFrontendApp::renderConsoleGames(kit2d::Graphics& g, int w, int h) {
-    BitmapFont::drawText(g, std::string(adapters::consoleDisplayName(selectedConsole_)) + " / ROMS", 64, 42, 241, 245, 249);
+    BitmapFont::drawText(g, std::string(adapters::consoleMenuName(selectedConsole_)) + " / ROMS", 64, 42, 241, 245, 249);
 
     const auto* defCore = registry_.defaultCoreForConsole(selectedConsole_);
     std::string headerSub = "ROMS";
@@ -2358,6 +2310,7 @@ void TvFrontendApp::renderConsoleGames(kit2d::Graphics& g, int w, int h) {
         headerSub = "CORE: " + defCore->displayName + "  |  ROMS: " +
             truncateText(formatDisplayUri(folderUri), 60);
     }
+    if (adapters::isGameBoyFamily(selectedConsole_)) headerSub = "CORE: mGBA  |  GAME BOY / COLOR / ADVANCE";
     if (currentScreen_ == TvScreen::ArchiveGames) headerSub = "CHOOSE A GAME FROM THIS ZIP ARCHIVE";
     BitmapFont::drawText(g, headerSub, 64, 88, 148, 163, 184);
 
@@ -2392,7 +2345,9 @@ void TvFrontendApp::renderConsoleGames(kit2d::Graphics& g, int w, int h) {
             const char* status = !game.fileAvailable
                 ? "MISSING"
                 : (game.resumeAvailable ? "RESUME" : "READY");
-            BitmapFont::drawText(g, status, w - 300, y + (layout.rowHeight - BitmapFont::kLineHeight) / 2, 203, 213, 225);
+            const std::string type = adapters::isGameBoyFamily(game.identity.console)
+                ? (game.identity.console == adapters::ConsoleId::Gba ? "GBA / " : game.identity.console == adapters::ConsoleId::GameBoyColor ? "GBC / " : "GB / ") : "";
+            BitmapFont::drawText(g, type + status, w - 300, y + (layout.rowHeight - BitmapFont::kLineHeight) / 2, 203, 213, 225);
         } else if (i == gameCount + 0) {
             BitmapFont::drawText(g, "BROWSE FOR ROM FILE", 86, y + (layout.rowHeight - BitmapFont::kLineHeight) / 2, 45, 212, 191);
             BitmapFont::drawText(g, "NETWORK", w - 300, y + (layout.rowHeight - BitmapFont::kLineHeight) / 2, 186, 204, 224);
@@ -2732,6 +2687,9 @@ void TvFrontendApp::renderAssignControllers(kit2d::Graphics& g, int w, int h) {
     }
 
     // Start CTA button
+    if (deviceRegistry_.isConnected(input::kKeyboardControllers[0])) {
+        BitmapFont::drawText(g, "KEYBOARDS: USE EACH CONFIGURED LEFT/RIGHT TO CHOOSE A PLAYER", 64, h - 190, 148, 163, 184);
+    }
     const kit2d::Rect startBtn { w / 2 - 190, h - 150, 380, 58 };
     drawCard(g, startBtn, portAssigner_.canStartGame(), portAssigner_.canStartGame());
     BitmapFont::drawTextCentered(g, assignmentReturnsToPause_ ? "OK: CONTINUE" : "START: PLAY", w / 2, startBtn.y + 20, 241, 245, 249);

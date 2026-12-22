@@ -6,10 +6,10 @@ TV-only Android project targeting **ARM64 (`arm64-v8a`)** Android TV / Google TV
 ## Prerequisites
 
 1. JDK 21, Android SDK (API 35), Android NDK 28.2.13676358, SDK CMake/Ninja, Python 3, Git and GNU Make.
-2. Stage `kit2d`'s pinned SDL3 Android Java launcher sources once from the repository root:
+2. Stage the matching Kit2D Android launcher from the repository root:
 
 ```sh
-cmake -DKIT2D_DEPENDENCY_DIR="$PWD/.deps" -P third_party/kit2d/cmake-modules/PrepareAndroid.cmake
+cmake -DKIT2D_DEPENDENCY_DIR="$PWD/.deps" -DKIT2D_EXTENDED_IMAGES=OFF -P ../kit2d/cmake-modules/PrepareAndroid.cmake
 ```
 
 This creates `.deps/kit2d-android/java` (`org.libsdl.app.SDLActivity` + `org.kit2d.Kit2DActivity`)
@@ -27,7 +27,7 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk
 
 - Appears only in the Android TV Leanback launcher (`LEANBACK_LAUNCHER`).
 - Navigates Console Library, Game List, Controls Wizard, and Assignment screen via TV remote D-Pad/Select/Back AND Bluetooth gamepads.
-- Loads bundled FCEUmm (NES), bsnes 2014 Performance (SNES), BlastEm (Sega Genesis), mGBA (GB/GBC/GBA), SwanStation (PS1) and ParaLLEl-N64.
+- Loads bundled FCEUmm (NES), Supafaust (SNES), ares Mega Drive (Sega Genesis), mGBA (GB/GBC/GBA), Beetle PSX / PCSX-ReARMed (PS1) and Mupen64Plus-Next (accelerated GLideN64/OpenGL ES 3 through Kit2D; optional Angrylion/CXD4).
 - Verify audio/video, analog controls, saves, cheats and your ROM sources on the target device.
 - Persists battery saves, save states, cheats, and controller profiles across app suspend/restart.
 

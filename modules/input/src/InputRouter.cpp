@@ -61,6 +61,12 @@ void InputRouter::updateFrame(
 
         const MappingProfile profile = profiles.resolve(consoleId, *identityOpt, gameId_);
 
+        const auto stickMovement = [](const PhysicalControl& control) {
+            return control.kind != PhysicalControlKind::Button &&
+                (control.axis == PhysicalAxis::LeftX || control.axis == PhysicalAxis::LeftY ||
+                 control.axis == PhysicalAxis::RightX || control.axis == PhysicalAxis::RightY);
+        };
+
         // Evaluate regular actions first.
         for (const auto& actionDesc : actions) {
             if (actionDesc.isTurbo) {
@@ -70,6 +76,7 @@ void InputRouter::updateFrame(
             if (!bindingOpt.has_value()) {
                 continue;
             }
+            if (!profile.analogEnabled && (actionDesc.isAnalog || stickMovement(*bindingOpt))) continue;
             const bool active = live.isControlActive(*bindingOpt, profile.calibration);
             if (actionDesc.isAnalog) {
                 using A = adapters::ActionId;
@@ -93,7 +100,7 @@ void InputRouter::updateFrame(
         }
 
         // User-configured stick directions supplement, never replace, the D-pad.
-        if (profile.analogDpadEnabled && profile.hasAnalogDpadBindings()) {
+        if (profile.analogEnabled && profile.analogDpadEnabled && profile.hasAnalogDpadBindings()) {
             const adapters::ActionId analog[] = { adapters::ActionId::AnalogUp, adapters::ActionId::AnalogDown,
                 adapters::ActionId::AnalogLeft, adapters::ActionId::AnalogRight };
             const adapters::ActionId dpad[] = { adapters::ActionId::DPadUp, adapters::ActionId::DPadDown,
@@ -114,7 +121,8 @@ void InputRouter::updateFrame(
                 continue;
             }
             const auto bindingOpt = profile.bindingFor(actionDesc.id);
-            const bool held = bindingOpt.has_value() && live.isControlActive(*bindingOpt, profile.calibration);
+            const bool held = bindingOpt.has_value() && (profile.analogEnabled || !stickMovement(*bindingOpt)) &&
+                live.isControlActive(*bindingOpt, profile.calibration);
             const bool pulse = turbo_.evaluate(port, actionDesc.id, held, profile.turboSpeed);
             if (pulse) {
                 const int targetRetroId = adapter_->retroPadIdForAction(*actionDesc.turboTarget);

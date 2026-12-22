@@ -19,6 +19,9 @@ struct SaveStateSlotMetadata {
     std::uint32_t screenshotWidth { 0 };
     std::uint32_t screenshotHeight { 0 };
     std::vector<std::uint8_t> screenshotRgba;
+    std::string saveId;
+    std::string coreVersion;
+    std::string archiveName;
 };
 
 struct SaveStateRecord {
@@ -86,12 +89,25 @@ public:
         const std::string& gameId
     ) const;
 
+    // Archive promotion/rename changes only a small atomic per-game index.
+    // Archived state bundles remain immutable and are excluded from rotation.
+    bool archiveSaveState(adapters::ConsoleId console, const std::string& gameId, int slotIndex,
+        const std::string& name, std::string* errorOut = nullptr) const;
+    bool renameArchivedSaveState(adapters::ConsoleId console, const std::string& gameId, int slotIndex,
+        const std::string& name, std::string* errorOut = nullptr) const;
+    bool deleteSaveState(adapters::ConsoleId console, const std::string& gameId, int slotIndex,
+        std::string* errorOut = nullptr) const;
+    std::vector<SaveStateSlotMetadata> listArchivedSaveStates(adapters::ConsoleId console,
+        const std::string& gameId, std::string* errorOut = nullptr) const;
+
     bool hasAnySaveState(adapters::ConsoleId console, const std::string& gameId) const;
 
     std::filesystem::path batterySavePath(adapters::ConsoleId console, const std::string& gameId) const;
     std::filesystem::path saveStatePath(adapters::ConsoleId console, const std::string& gameId, int slotIndex) const;
 
 private:
+    std::vector<SaveStateSlotMetadata> listStates(adapters::ConsoleId console,
+        const std::string& gameId, bool archived, std::string* errorOut = nullptr) const;
     StorageLayout layout_;
 };
 

@@ -221,13 +221,14 @@ CoreRegistry CoreRegistry::createDefaultPhase0() {
         core.libraryBaseName = library; core.license = license; core.supportsStaticLink = false;
         registry.registerCore(std::move(core));
     };
-    add(ConsoleId::Snes, "bsnes2014_performance", "bsnes 2014 Performance", "bsnes2014_performance_libretro", "GPL-3.0");
-    add(ConsoleId::Genesis, "blastem", "BlastEm", "blastem_libretro", "GPL-3.0");
+    add(ConsoleId::Snes, "supafaust", "Supafaust", "mednafen_supafaust_libretro", "GPL-2.0-or-later");
+    add(ConsoleId::Genesis, "ares_md", "ares Mega Drive", "ares_md_libretro", "ISC");
     add(ConsoleId::GameBoy, "mgba-gb", "mGBA", "mgba_libretro", "MPL-2.0");
     add(ConsoleId::GameBoyColor, "mgba-gbc", "mGBA", "mgba_libretro", "MPL-2.0");
     add(ConsoleId::Gba, "mgba", "mGBA", "mgba_libretro", "MPL-2.0");
-    add(ConsoleId::PlayStation, "swanstation", "SwanStation", "swanstation_libretro", "GPL-3.0");
-    add(ConsoleId::N64, "parallel_n64", "ParaLLEl N64", "parallel_n64_libretro", "GPL-2.0-or-later");
+    add(ConsoleId::PlayStation, "mednafen_psx", "Beetle PSX", "mednafen_psx_libretro", "GPL-2.0-or-later");
+    add(ConsoleId::PlayStation, "pcsx_rearmed", "PCSX-ReARMed", "pcsx_rearmed_libretro", "GPL-2.0-or-later");
+    add(ConsoleId::N64, "mupen64plus_next", "Mupen64Plus-Next", "mupen64plus_next_libretro", "GPL-2.0-or-later");
     return registry;
 }
 

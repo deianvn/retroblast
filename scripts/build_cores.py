@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Build the pinned libretro cores; no ROMs or proprietary BIOS are downloaded."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -8,6 +9,7 @@ import platform
 import shutil
 import subprocess
 from collect_core_notices import collect
+from build_mupen_next import prepare_recipe as prepare_next_recipe
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -21,7 +23,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--build-dir', type=Path, required=True)
     parser.add_argument('--output-dir', type=Path, required=True)
-    parser.add_argument('--platform', choices=['native', 'android'], default='native')
+    parser.add_argument('--platform', choices=['native', 'android', 'tvos'], default='native')
     parser.add_argument('--ndk', type=Path)
     parser.add_argument('--api', default='26')
     parser.add_argument('--jobs', default='4')
@@ -30,9 +32,10 @@ def main():
     args.build_dir = args.build_dir.resolve()
     args.output_dir = args.output_dir.resolve()
     android = args.platform == 'android'
-    mac = platform.system() == 'Darwin' and not android
-    arch = 'arm64' if android else platform.machine()
-    ext = '.dylib' if mac else '.so'
+    tvos = args.platform == 'tvos'
+    mac = platform.system() == 'Darwin' and not android and not tvos
+    arch = 'arm64' if android or tvos else platform.machine()
+    ext = '.dylib' if mac or tvos else '.so'
     cmake_flags = ['-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_POLICY_VERSION_MINIMUM=3.10']
     if android:
         if not args.ndk:
@@ -44,19 +47,37 @@ def main():
         cmake_flags += [f'-DCMAKE_TOOLCHAIN_FILE={args.ndk}/build/cmake/android.toolchain.cmake',
                         '-DANDROID_ABI=arm64-v8a', f'-DANDROID_PLATFORM=android-{args.api}',
                         '-DANDROID_STL=c++_shared']
+    elif tvos:
+        sdk = subprocess.check_output(['xcrun', '--sdk', 'appletvos', '--show-sdk-path'], text=True).strip()
+        cc = subprocess.check_output(['xcrun', '--sdk', 'appletvos', '--find', 'clang'], text=True).strip()
+        cxx = subprocess.check_output(['xcrun', '--sdk', 'appletvos', '--find', 'clang++'], text=True).strip()
     else:
-        cc, cxx = ('clang', 'clang++') if mac else ('cc', 'c++')
+        cc, cxx = ('clang' , 'clang++') if mac else ('cc', 'c++')
         if mac:
             cmake_flags += [f'-DCMAKE_OSX_ARCHITECTURES={arch}']
     manifest = json.loads((ROOT / 'cmake/cores.json').read_text())
+    compatible = {'GPL-2.0-only', 'GPL-2.0-or-later', 'MPL-2.0', 'MIT', 'ISC', 'BSD-2-Clause', 'BSD-3-Clause', 'Zlib'}
+    for component in manifest:
+        if component.get('license') not in compatible:
+            raise RuntimeError(f"Core {component['id']} is not approved for the GPLv2 build")
     args.output_dir.mkdir(parents=True, exist_ok=True)
+    for removed in ('swanstation_libretro', 'bsnes2014_performance_libretro', 'blastem_libretro',
+                    'mednafen_snes_libretro', 'parallel_n64_libretro'):
+        for suffix in ('.dylib', '.so'):
+            (args.output_dir / (('lib' if android else '') + removed + suffix)).unlink(missing_ok=True)
+    for removed in ('swanstation', 'bsnes2014', 'blastem', 'mednafen_bsnes', 'parallel-n64'):
+        shutil.rmtree(args.output_dir / 'licenses' / removed, ignore_errors=True)
     for core in manifest:
         name = core['id']
         if args.only and name not in args.only:
             continue
+        if tvos and name not in ('mednafen_psx', 'pcsx_rearmed', 'ares_md', 'mupen64plus_next'):
+            continue
         # A separate source tree per target prevents make reusing host objects
         # for Android (these upstream makefiles build in their source trees).
-        source = ROOT / '.deps/cores' / (('android-' if android else '') + name)
+        source = ROOT / '.deps/cores' / (('android-' if android else 'tvos-' if tvos else '') + name)
+        if name == 'ares_md':  # CMake builds entirely out of tree.
+            source = ROOT / '.deps/cores' / name
         if not (source / '.git').exists():
             source.parent.mkdir(parents=True, exist_ok=True)
             run(['git', 'init', source], ROOT)
@@ -70,13 +91,21 @@ def main():
                 raise RuntimeError(f'{source} has local edits; refusing to replace them')
             run(['git', 'fetch', '--depth=1', 'origin', core['revision']], source)
             run(['git', 'checkout', '--detach', core['revision']], source)
-        if (source / '.gitmodules').exists():
+        if name != 'ares_md' and (source / '.gitmodules').exists():
             run(['git', 'submodule', 'update', '--init', '--recursive', '--depth=1'], source)
         build = args.build_dir / name
         destination = args.output_dir / (('lib' if android else '') + core['library'] + ext)
         stamp = build / '.retroblast-built.json'
         signature = dict(revision=core['revision'], platform=args.platform, architecture=arch,
-                         compiler=cc, api=args.api if android else '', recipe=2 if name in ('swanstation', 'parallel-n64') else 1)
+                         compiler=cc, api=args.api if android else '', recipe=5 if name == 'mednafen_psx' else 2 if name == 'supafaust' else 1 if name in ('mgba', 'pcsx_rearmed') else 2)
+        if name == 'ares_md':
+            bridge = ROOT / 'cores/ares-md'
+            signature['bridge'] = hashlib.sha256(b''.join(
+                path.read_bytes() for path in sorted(bridge.iterdir()) if path.suffix in ('.cpp', '.hpp', '.txt')
+            )).hexdigest()
+        if name == 'mupen64plus_next':
+            signature['recipe'] = hashlib.sha256((ROOT / 'scripts/build_mupen_next.py').read_bytes() +
+                                                 Path(__file__).read_bytes()).hexdigest()
         if destination.exists() and stamp.exists() and json.loads(stamp.read_text()) == signature:
             print(f'{name}: pinned build is current', flush=True)
             continue
@@ -84,40 +113,79 @@ def main():
         common = [f'platform={"osx" if mac else "unix"}', f'ARCH={arch}', f'arch={"arm" if arch in ("arm64", "aarch64") else "intel"}']
         if mac:
             common += [f'ARCHFLAGS=-arch {arch}']
-        if name in ('mgba', 'swanstation'):
-            flags = cmake_flags[:]
-            if name == 'swanstation':
-                # Virtual disc paths must fall back to frontend VFS on desktop
-                # as well as Android; they are intentionally ordinary absolute paths.
-                flags.append('-DCMAKE_C_FLAGS=-DVFS_HYBRID_SANDBOXED=1')
-            if name == 'mgba':
-                flags += ['-DBUILD_LIBRETRO=ON', '-DSKIP_LIBRARY=ON']
-                for setting in ('BUILD_QT', 'BUILD_SDL', 'BUILD_GL', 'BUILD_GLES2', 'BUILD_GLES3',
-                                'USE_FFMPEG', 'USE_LIBZIP', 'USE_MINIZIP', 'USE_SQLITE3', 'USE_ELF',
-                                'USE_LUA', 'USE_JSON_C', 'USE_FREETYPE', 'USE_LZMA', 'USE_DISCORD_RPC',
-                                'BUILD_TEST', 'BUILD_SUITE', 'USE_PNG', 'ENABLE_SCRIPTING'):
-                    flags += [f'-D{setting}=OFF']
-            run(['cmake', '-S', source, '-B', build, *flags], ROOT)
-            target = 'mgba_libretro' if name == 'mgba' else 'swanstation_libretro'
-            run(['cmake', '--build', build, '--target', target, '--parallel', args.jobs], ROOT)
-            binary = build / (core['library'] + ext)
-            if android and name == 'swanstation':
-                binary = build / 'swanstation_libretro_android.so'
-        elif name == 'blastem':
-            if android and not stamp.exists():
-                run(['make', 'clean', 'OS=Linux', f'CPU={arch}', 'NOLTO=1'], source)
-                # Generated goto dispatch creates a single enormous function.
-                # Function dispatch keeps Android Clang compilation bounded.
-                for generated in ('z80.c', 'z80.h'):
-                    (source / generated).unlink(missing_ok=True)
-            binary = source / ('libblastem' + ext)
-            flags = ['HOST_ZLIB=1', 'LDFLAGS=-lm -lz', f'OS={"Darwin" if mac else "Linux"}', f'CPU={arch}']
+        if tvos:
+            common = ['platform=tvos-arm64', 'ARCH=arm64', 'arch=arm', f'IOSSDK={sdk}',
+                      f'CC={cc} -arch arm64 -isysroot {sdk}', f'CXX={cxx} -arch arm64 -isysroot {sdk}']
+        if name == 'mupen64plus_next':
+            recipe = prepare_next_recipe(source, build)
+            flags = ['-f', str(recipe), 'HAVE_PARALLEL_RSP=0', 'HAVE_PARALLEL_RDP=0',
+                     'HAVE_THR_AL=1', 'LLE=1', 'SYSTEM_ZLIB=1', 'HAVE_NEON=0',
+                     'EGL=0', 'EGL_LIB=', 'WITH_DYNAREC=' if mac or tvos else
+                     f'WITH_DYNAREC={"aarch64" if arch in ("arm64", "aarch64") else arch}']
             if android:
-                flags += ['NOLTO=1', 'Z80_DISPATCH=call']
-            run([*make, binary.name, *flags], source)
-        elif name == 'bsnes2014':
-            run([*make, *common, 'PROFILE=performance'], source)
-            binary = source / (core['library'] + ext)
+                # The Unix recipe uses the NDK compilers, not its obsolete ARMv7 toolchain.
+                flags += ['GLES3=1', 'GL_LIB=-lGLESv3', 'CPUFLAGS=-DANDROID',
+                          'LDFLAGS=-shared -Wl,--version-script=./libretro/link.T -Wl,--no-undefined -pthread -ldl -lm -lz -llog -lEGL -Wl,-z,max-page-size=16384']
+            elif not mac and not tvos:
+                flags += ['GLES3=1', 'GL_LIB=-lGLESv2 -lEGL']
+            if tvos:
+                common = ['platform=tvos-arm64', 'ARCH=arm64', f'TVOSSDK={sdk}',
+                          f'CC={cc} -arch arm64 -isysroot {sdk}', f'CXX={cxx} -arch arm64 -isysroot {sdk}']
+            run([*make, *common, *flags, 'clean'], source)
+            run([*make, *common, *flags], source)
+            binary = source / (core['library'] + ('_tvos.dylib' if tvos else ext))
+        elif name == 'ares_md':
+            flags = [*cmake_flags, f'-DARES_SOURCE={source}']
+            if tvos:
+                flags += ['-DCMAKE_SYSTEM_NAME=tvOS', '-DCMAKE_OSX_SYSROOT=appletvos',
+                          '-DCMAKE_OSX_ARCHITECTURES=arm64', '-DCMAKE_OSX_DEPLOYMENT_TARGET=16.0']
+            run(['cmake', '-S', bridge, '-B', build, *flags], ROOT)
+            run(['cmake', '--build', build, '--parallel', args.jobs], ROOT)
+            binary = build / (core['library'] + ext)
+        elif name == 'mgba':
+            flags = cmake_flags + ['-DBUILD_LIBRETRO=ON', '-DSKIP_LIBRARY=ON']
+            for setting in ('BUILD_QT', 'BUILD_SDL', 'BUILD_GL', 'BUILD_GLES2', 'BUILD_GLES3',
+                            'USE_FFMPEG', 'USE_LIBZIP', 'USE_MINIZIP', 'USE_SQLITE3', 'USE_ELF',
+                            'USE_LUA', 'USE_JSON_C', 'USE_FREETYPE', 'USE_LZMA', 'USE_DISCORD_RPC',
+                            'BUILD_TEST', 'BUILD_SUITE', 'USE_PNG', 'ENABLE_SCRIPTING'):
+                flags += [f'-D{setting}=OFF']
+            run(['cmake', '-S', source, '-B', build, *flags], ROOT)
+            run(['cmake', '--build', build, '--target', 'mgba_libretro', '--parallel', args.jobs], ROOT)
+            binary = build / (core['library'] + ext)
+        elif name in ('mednafen_psx', 'pcsx_rearmed', 'supafaust'):
+            flags = []
+            if name == 'mednafen_psx':
+                # Exclude the complete optional PBP unit: its component license
+                # requires GPLv3. Generate build recipes; do not alter core C code.
+                build.mkdir(parents=True, exist_ok=True)
+                common_file = build / 'Makefile.common.gpl2'
+                compatibility = build / 'pbp_disabled.c'
+                compatibility.write_text('/* PBP is excluded from this build. */\nint PBP_DiscCount = 0;\n')
+                common_file.write_text((source / 'Makefile.common').read_text()
+                    .replace('FLAGS += -DHAVE_PBP', '')
+                    .replace('$(CDROM_DIR)/CDAccess_PBP.c', str(compatibility)))
+                recipe = build / 'Makefile.gpl2'
+                recipe.write_text((source / 'Makefile').read_text()
+                    .replace('include Makefile.common', f'include {common_file}'))
+                flags += ['-f', str(recipe)]
+                if not stamp.exists() or json.loads(stamp.read_text()).get('recipe') != 5:
+                    run([*make, *common, '-f', str(recipe), 'HAVE_LIGHTREC=0', 'clean'], source)
+                flags += ['HAVE_OPENGL=0' , 'HAVE_VULKAN=0', 'HAVE_LIGHTREC=0', 'HAVE_CHD=1']
+            elif name == 'pcsx_rearmed':
+                flags += ['-f', 'Makefile.libretro', 'DYNAREC=0', 'HAVE_CHD=1', 'HAVE_PHYSICAL_CDROM=0']
+            if name == 'supafaust' and mac:
+                build.mkdir(parents=True, exist_ok=True)
+                compatibility = build / 'darwin_config.hpp'
+                compatibility.write_text('#include "' + str(source / 'mednafen/types.h') + '"\n#undef HAVE_SEM_TIMEDWAIT\n')
+                flags += ['EXTRA_INCLUDES=-include ' + str(compatibility)]
+            if name == 'supafaust' and android:
+                # Current Android exposes the standard timed wait on condvars
+                # initialized with CLOCK_MONOTONIC, not the old _np symbol.
+                flags += ['EXTRA_INCLUDES=-DANDROID=1 -Dpthread_cond_timedwait_monotonic_np=pthread_cond_timedwait']
+            if android:
+                flags += ['LDFLAGS=-shared -pthread -ldl -lm -lz', 'LIBPTHREAD=-pthread']
+            run([*make, *common, *flags], source)
+            binary = source / (core['library'] + ('_tvos.dylib' if tvos else ext))
         else:
             dynarec = 'aarch64' if arch in ('arm64', 'aarch64') else 'x86_64' if arch in ('x86_64', 'amd64') else ''
             flags = ['HAVE_OPENGL=0', 'HAVE_GLIDE64=0', 'HAVE_GLIDEN64=0', 'HAVE_GLN64=0',
@@ -130,6 +198,17 @@ def main():
             binary = source / (core['library'] + ext)
         destination = args.output_dir / (('lib' if android else '') + core['library'] + ext)
         shutil.copy2(binary, destination)
+        if tvos:
+            import plistlib
+            framework = args.output_dir / (core['library'] + '.framework')
+            framework.mkdir(parents=True, exist_ok=True)
+            executable = framework / core['library']
+            shutil.copy2(binary, executable)
+            run(['install_name_tool', '-id', '@rpath/' + framework.name + '/' + executable.name, executable], ROOT)
+            (framework / 'Info.plist').write_bytes(plistlib.dumps(dict(
+                CFBundleExecutable=executable.name, CFBundleIdentifier='com.retroblast.core.' + name.replace('_', '-'),
+                CFBundleName=executable.name, CFBundlePackageType='FMWK', CFBundleShortVersionString='1.0',
+                CFBundleVersion='1', CFBundleSupportedPlatforms=['AppleTVOS'], MinimumOSVersion='16.0')))
         build.mkdir(parents=True, exist_ok=True)
         stamp.write_text(json.dumps(signature, sort_keys=True) + '\n')
         # Keep corresponding license texts and pinned source locations with binaries.
@@ -141,12 +220,12 @@ def main():
             for license_file in source.glob(pattern):
                 if license_file.is_file():
                     shutil.copy2(license_file, notices / license_file.name)
-        if name == 'swanstation':
-            shutil.copy2(source / 'dep/openbios/LICENSE.txt', notices / 'OpenBIOS-LICENSE.txt')
-    shutil.copytree(ROOT / 'licenses', args.output_dir / 'licenses', dirs_exist_ok=True)
+    shutil.copytree(ROOT / 'licenses', args.output_dir / 'licenses', dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns('swanstation', 'bsnes2014', 'blastem', 'mednafen_bsnes', 'parallel-n64'))
     for filename in ('LICENSE', 'NOTICE'):
         shutil.copy2(ROOT / filename, args.output_dir / 'licenses' / filename)
     shutil.copy2(ROOT / 'docs/LICENSES.md', args.output_dir / 'licenses' / 'REDISTRIBUTION.md')
+    shutil.copy2(ROOT / 'docs/GPLV2-MIGRATION.md', args.output_dir / 'licenses' / 'GPLV2-MIGRATION.md')
     (args.output_dir / 'cores.json').write_text(json.dumps(manifest, indent=2) + '\n')
 
 
