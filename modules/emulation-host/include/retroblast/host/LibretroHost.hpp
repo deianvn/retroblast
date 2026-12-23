@@ -190,6 +190,10 @@ private:
     retro_system_av_info avInfo_ {};
     retro_pixel_format pixelFormat_ { RETRO_PIXEL_FORMAT_0RGB1555 };
     CoreTimingInfo timingInfo_ {};
+    // UI reads must not wait for retro_run(), which can exceed a frame budget.
+    mutable std::mutex timingMutex_;
+    CoreTimingInfo publishedTimingInfo_ {};
+    void publishTimingInfo();
 
     std::vector<std::uint8_t> loadedRomBuffer_;
     std::string loadedRomFullPath_;

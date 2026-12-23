@@ -225,6 +225,23 @@ public:
 };
 } // namespace
 
+void ControllerDiagram::drawKeyboard(kit2d::Graphics& g, const kit2d::Rect& bounds) {
+    const int width = std::min(bounds.width, bounds.height * 3);
+    const int height = std::max(1, width / 3);
+    const int x = bounds.x + (bounds.width - width) / 2;
+    const int y = bounds.y + (bounds.height - height) / 2;
+    g.setColor(71, 85, 105, 255);
+    g.fillRect({x, y, width, height});
+    const int unit = std::max(1, width / 16);
+    g.setColor(203, 213, 225, 255);
+    for (int row = 0; row < 3; ++row)
+        for (int column = 0; column < 12; ++column)
+            g.fillRect({x + unit + column * (width - 2 * unit) / 12,
+                        y + unit / 2 + row * height / 4,
+                        std::max(1, (width - 2 * unit) / 12 - 2), std::max(1, height / 4 - 2)});
+    g.fillRect({x + width / 4, y + height * 3 / 4, width / 2, std::max(1, height / 5)});
+}
+
 float ControllerDiagram::advanceTilt(float tilt, float seconds, C console, std::optional<A> action) {
     const bool shoulders =
         console == C::Snes || console == C::N64 || console == C::PlayStation || console == C::Gba;

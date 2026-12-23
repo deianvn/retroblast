@@ -9,6 +9,7 @@
 #include "retroblast/platform/PlatformPaths.hpp"
 #include "retroblast/storage/AtomicFile.hpp"
 #include "retroblast/storage/RomIdentity.hpp"
+#include <kit2d/core/Log.hpp>
 
 
 #if defined(__APPLE__)
@@ -29,6 +30,8 @@ namespace {
 
 constexpr int kUiWidth = 1280;
 constexpr int kUiHeight = 720;
+constexpr const char* kRomActionLabels[][2] {{"BROWSE FOR", "ROM FILE"}, {"CHANGE SOURCE", "DIRECTORY"}};
+constexpr int kRomActionCount = static_cast<int>(std::size(kRomActionLabels));
 
 const std::vector<adapters::ConsoleId> kLibraryConsoleOrder {
     adapters::ConsoleId::Nes,
@@ -280,6 +283,12 @@ bool TvFrontendApp::initialize(const LaunchOptions& options, std::string* errorO
         handleBrowserDirectorySelected(std::move(directory));
     };
     callbacks.onRequestAddSource = [this] { openAddSourceModal(true); };
+    callbacks.onSettingsChanged = [this](bool, kitfs::TextEncoding encoding) {
+        if (selectedFsEncoding_ == encoding) return;
+        selectedFsEncoding_ = encoding;
+        coreStorageConfig_->setDefaultFilenameEncoding(std::string(kitfs::textEncodingKey(encoding)));
+        coreStorageConfig_->save();
+    };
     callbacks.onDiscoveredServerOpened = [this](const kitfs::DiscoveredServer& srv) {
         statusBanner_ = "CONNECTED TO LAN SERVER: " + srv.name;
     };
@@ -464,6 +473,8 @@ int TvFrontendApp::run() {
                 ? platform::KeyboardInputMode::Capture : platform::KeyboardInputMode::Menus;
         const auto events = platform_.pollEvents(deviceRegistry_, isTextEntryActive(), keyboardMode);
         if (events.input.quitRequested || (!isLoading() && emulationHost_.isShutdownRequested())) {
+            kit2d::logInfo(events.input.quitRequested ? "RetroBlast: frontend quit event received" :
+                "RetroBlast: emulation host requested shutdown");
             if (isLoading()) {
                 exitAfterLoading_ = true;
                 if (loadingStage_.load() != LoadStage::Cancelling) cancelLoading_.store(true);
@@ -598,6 +609,7 @@ void TvFrontendApp::shutdown() {
 }
 
 void TvFrontendApp::pushScreen(TvScreen screen) {
+    if (screen == TvScreen::ConsoleGames || screen == TvScreen::ArchiveGames) { gameActionsFocused_ = false; gameActionIndex_ = 0; }
     closeSaveDialog();
     menuNavigationRepeat_.reset();
     if (currentScreen_ == TvScreen::ControlsWizard) mappingWizard_.resetCapture();
@@ -1224,79 +1236,46 @@ std::vector<storage::LibraryGameEntry> TvFrontendApp::currentGameList() const {
 }
 
 void TvFrontendApp::handleConsoleGamesInput(const platform::PlatformUiEvent& ev) {
-    const auto games = currentGameList();
-    const int gameCount = static_cast<int>(games.size());
-    // Trailing actions:
-    // +0: Browse for ROM File (KitFS)
-    // +1: Change source directory (<Core>)
-    // +2: Core Folders & Sources
-    const int kActionRows = currentScreen_ == TvScreen::ArchiveGames ? 0 : 3;
-    const int totalItems = gameCount + kActionRows;
-    if (ev.command == platform::UiCommand::Back) { popScreen(); return; }
-    if (totalItems == 0) return;
-    if (gameListIndex_ >= totalItems) {
-        gameListIndex_ = std::max(0, totalItems - 1);
-    }
-
-    const auto size = platform_.outputSize();
-    const auto layout = MenuListLayout::forHeight(size.y > 0 ? size.y : kUiHeight);
-    gameListScroll_ = layout.pageStart(gameListIndex_);
-    auto clampGameScroll = [&]() { gameListScroll_ = layout.pageStart(gameListIndex_); };
-
-    switch (ev.command) {
-    case platform::UiCommand::Up:
-        gameListIndex_ = (gameListIndex_ + totalItems - 1) % totalItems;
-        clampGameScroll();
-        break;
-    case platform::UiCommand::Down:
-        gameListIndex_ = (gameListIndex_ + 1) % totalItems;
-        clampGameScroll();
-        break;
-    case platform::UiCommand::Right:
-        if (gameListScroll_ + layout.visibleRows < totalItems) {
-            gameListIndex_ = std::min(totalItems - 1, gameListIndex_ + layout.visibleRows);
-            clampGameScroll();
-        }
-        break;
-    case platform::UiCommand::Left:
-        if (gameListScroll_ == 0) break;
-        gameListIndex_ = std::max(0, gameListIndex_ - layout.visibleRows);
-        clampGameScroll();
-        break;
-    case platform::UiCommand::Menu:
-        if (const auto* core = registry_.defaultCoreForConsole(selectedConsole_)) {
-            openCoreRomsFolderPicker(core->coreId);
-        }
-        break;
-    case platform::UiCommand::Select: {
-        if (gameListIndex_ < gameCount) {
-            const auto& game = games[static_cast<std::size_t>(gameListIndex_)];
-            if (!game.fileAvailable) {
-                statusBanner_ = "ROM FILE EVICTED OR MISSING - RE-IMPORT OR BROWSE WITH KITFS";
-                return;
-            }
-            prepareGameLaunch(game, true);
-        } else if (gameListIndex_ == gameCount + 0) {
-            const auto* defCore = registry_.defaultCoreForConsole(selectedConsole_);
-            openFileBrowser(selectedConsole_, defCore ? defCore->coreId : std::string {});
-        } else if (gameListIndex_ == gameCount + 1) {
-            const auto cores = registry_.coresForConsole(selectedConsole_);
-            if (cores.size() == 1) {
-                openCoreRomsFolderPicker(cores.front().coreId);
+    const bool hasActions = currentScreen_ != TvScreen::ArchiveGames;
+    if (hasActions && gameActionsFocused_) {
+        switch (ev.command) {
+        case platform::UiCommand::Left:
+        case platform::UiCommand::Back: gameActionsFocused_ = false; return;
+        case platform::UiCommand::Up: gameActionIndex_ = (gameActionIndex_ + kRomActionCount - 1) % kRomActionCount; return;
+        case platform::UiCommand::Down:
+        case platform::UiCommand::Right: gameActionIndex_ = (gameActionIndex_ + 1) % kRomActionCount; return;
+        case platform::UiCommand::Select:
+            if (gameActionIndex_ == 0) {
+                const auto* core = registry_.defaultCoreForConsole(selectedConsole_);
+                openFileBrowser(selectedConsole_, core ? core->coreId : std::string{});
             } else {
-                openCoreSettings(selectedConsole_);
+                const auto cores = registry_.coresForConsole(selectedConsole_);
+                if (cores.size() == 1) openCoreRomsFolderPicker(cores.front().coreId);
+                else openCoreSettings(selectedConsole_);
             }
-        } else if (gameListIndex_ == gameCount + 2) {
-            openCoreSettings(std::nullopt);
+            return;
+        default: return;
         }
-        break;
     }
-    case platform::UiCommand::Back:
-        popScreen();
-        break;
-    default:
-        break;
+    if (ev.command == platform::UiCommand::Back) { popScreen(); return; }
+    if (hasActions && (ev.command == platform::UiCommand::Right || ev.command == platform::UiCommand::Menu)) {
+        gameActionsFocused_ = true;
+        gameActionIndex_ = 0;
+        return;
     }
+    const auto games = currentGameList();
+    const int count = static_cast<int>(games.size());
+    if (!count) return;
+    gameListIndex_ = std::clamp(gameListIndex_, 0, count - 1);
+    if (ev.command == platform::UiCommand::Up) gameListIndex_ = (gameListIndex_ + count - 1) % count;
+    else if (ev.command == platform::UiCommand::Down) gameListIndex_ = (gameListIndex_ + 1) % count;
+    else if (ev.command == platform::UiCommand::Select) {
+        const auto& game = games[static_cast<std::size_t>(gameListIndex_)];
+        if (!game.fileAvailable) { statusBanner_ = "ROM FILE EVICTED OR MISSING - RE-IMPORT OR BROWSE WITH KITFS"; return; }
+        prepareGameLaunch(game, true);
+    }
+    const auto size = platform_.outputSize();
+    gameListScroll_ = MenuListLayout::forHeight(size.y > 0 ? size.y : kUiHeight).pageStart(gameListIndex_);
 }
 
 void TvFrontendApp::handleCoreSettingsInput(const platform::PlatformUiEvent& ev) {
@@ -1802,8 +1781,7 @@ void TvFrontendApp::handleFileBrowserInput(const platform::PlatformUiEvent& ev) 
     }
 
     auto& ctrl = browserView_->controller();
-    const bool inModal = ctrl.focusPane() == kitfs::ui::FocusPane::CredentialsModal ||
-        ctrl.focusPane() == kitfs::ui::FocusPane::ConflictModal;
+    const bool inModal = ctrl.hasOverlay();
 
     if (!statusBanner_.empty() && ev.command != platform::UiCommand::None) {
         statusBanner_.clear();
@@ -1834,6 +1812,7 @@ void TvFrontendApp::handleFileBrowserInput(const platform::PlatformUiEvent& ev) 
         }
         break;
     case platform::UiCommand::Menu:
+        if (ctrl.focusPane() == kitfs::ui::FocusPane::SettingsRail) { ctrl.closeSettings(); break; }
         if (!inModal) {
             popScreen();
         }
@@ -1845,22 +1824,17 @@ void TvFrontendApp::handleFileBrowserInput(const platform::PlatformUiEvent& ev) 
 
 void TvFrontendApp::handleAssignControllersInput(const platform::PlatformUiEvent& ev) {
     if (!ev.fromRemoteOrKeyboard && ev.sourceDeviceId != 0) {
-        if (ev.command == platform::UiCommand::Left) {
-            const auto res = portAssigner_.moveLeft(ev.sourceDeviceId);
-            if (res == input::AssignmentResult::SlotOccupied) {
-                statusBanner_ = "SLOT OCCUPIED - MOVE EXISTING PLAYER FIRST";
-            } else {
-                statusBanner_.clear();
-            }
-            return;
+        std::optional<input::AssignmentResult> result;
+        switch (ev.command) {
+        case platform::UiCommand::Left: result = portAssigner_.moveLeft(ev.sourceDeviceId); break;
+        case platform::UiCommand::Right: result = portAssigner_.moveRight(ev.sourceDeviceId); break;
+        case platform::UiCommand::Up: result = portAssigner_.moveUp(ev.sourceDeviceId); break;
+        case platform::UiCommand::Down: result = portAssigner_.moveDown(ev.sourceDeviceId); break;
+        default: break;
         }
-        if (ev.command == platform::UiCommand::Right) {
-            const auto res = portAssigner_.moveRight(ev.sourceDeviceId);
-            if (res == input::AssignmentResult::SlotOccupied) {
-                statusBanner_ = "SLOT OCCUPIED - MOVE EXISTING PLAYER FIRST";
-            } else {
-                statusBanner_.clear();
-            }
+        if (result) {
+            statusBanner_ = *result == input::AssignmentResult::SlotOccupied
+                ? "SLOT OCCUPIED - MOVE EXISTING PLAYER FIRST" : "";
             return;
         }
     }
@@ -2316,21 +2290,20 @@ void TvFrontendApp::renderConsoleGames(kit2d::Graphics& g, int w, int h) {
 
     const auto games = currentGameList();
     const int gameCount = static_cast<int>(games.size());
-    const int kActionRows = currentScreen_ == TvScreen::ArchiveGames ? 0 : 3;
-    const int totalItems = gameCount + kActionRows;
+    const bool hasActions = currentScreen_ != TvScreen::ArchiveGames;
+    const int totalItems = gameCount;
     const auto layout = MenuListLayout::forHeight(h);
     gameListIndex_ = std::clamp(gameListIndex_, 0, std::max(0, totalItems - 1));
     gameListScroll_ = layout.pageStart(gameListIndex_);
-    const int rowW = w - 128;
+    const int actionWidth = hasActions ? std::max(360, w / 3) : 0;
+    const int rowW = w - 128 - (hasActions ? actionWidth + 24 : 0);
+    const int statusX = 64 + rowW - 200;
     int y = layout.top;
     const int startIdx = gameListScroll_;
     const int endIdx = std::min(totalItems, startIdx + layout.visibleRows);
 
-    const auto cores = registry_.coresForConsole(selectedConsole_);
-    const std::string coreLabel = (cores.size() == 1) ? cores.front().displayName : "SPECIFIC CORE";
-
     for (int i = startIdx; i < endIdx; ++i) {
-        const bool focused = (i == gameListIndex_);
+        const bool focused = (i == gameListIndex_) && !gameActionsFocused_;
         drawCard(g, { 64, y, rowW, layout.rowHeight }, focused, focused);
 
         if (i < gameCount) {
@@ -2340,39 +2313,37 @@ void TvFrontendApp::renderConsoleGames(kit2d::Graphics& g, int w, int h) {
                 parsed.ok() && parsed->isRemote()) {
                 label = "[" + std::string(kitfs::protocolBadge(parsed->protocol())) + "] " + label;
             }
-            BitmapFont::drawText(g, BitmapFont::fitText(label, w - 172 - 280), 86, y + (layout.rowHeight - BitmapFont::kLineHeight) / 2, 241, 245, 249);
+            BitmapFont::drawText(g, BitmapFont::fitText(label, rowW - 248), 86, y + (layout.rowHeight - BitmapFont::kLineHeight) / 2, 241, 245, 249);
 
             const char* status = !game.fileAvailable
                 ? "MISSING"
                 : (game.resumeAvailable ? "RESUME" : "READY");
             const std::string type = adapters::isGameBoyFamily(game.identity.console)
                 ? (game.identity.console == adapters::ConsoleId::Gba ? "GBA / " : game.identity.console == adapters::ConsoleId::GameBoyColor ? "GBC / " : "GB / ") : "";
-            BitmapFont::drawText(g, type + status, w - 300, y + (layout.rowHeight - BitmapFont::kLineHeight) / 2, 203, 213, 225);
-        } else if (i == gameCount + 0) {
-            BitmapFont::drawText(g, "BROWSE FOR ROM FILE", 86, y + (layout.rowHeight - BitmapFont::kLineHeight) / 2, 45, 212, 191);
-            BitmapFont::drawText(g, "NETWORK", w - 300, y + (layout.rowHeight - BitmapFont::kLineHeight) / 2, 186, 204, 224);
-        } else if (i == gameCount + 1) {
-            BitmapFont::drawText(g, "CHANGE SOURCE DIRECTORY", 86, y + (layout.rowHeight - BitmapFont::kLineHeight) / 2, 45, 212, 191);
-            const char* tag = (defCore && coreStorageConfig_->hasCustomCoreRomsFolder(defCore->coreId))
-                ? "CUSTOM"
-                : "DEFAULT";
-            BitmapFont::drawText(g, tag, w - 300, y + (layout.rowHeight - BitmapFont::kLineHeight) / 2, 186, 204, 224);
-        } else if (i == gameCount + 2) {
-            BitmapFont::drawText(g, "CORE FOLDERS & SOURCES", 86, y + (layout.rowHeight - BitmapFont::kLineHeight) / 2, 241, 245, 249);
-            BitmapFont::drawText(g, "SETTINGS", w - 300, y + (layout.rowHeight - BitmapFont::kLineHeight) / 2, 186, 204, 224);
-
+            BitmapFont::drawText(g, type + status, statusX, y + (layout.rowHeight - BitmapFont::kLineHeight) / 2, 203, 213, 225);
         }
 
         y += layout.rowHeight + layout.rowGap;
     }
 
-    BitmapFont::drawText(g, "UP/DOWN: GAME  LEFT/RIGHT: PAGE  MENU: SOURCE", 64, h - 82, 148, 163, 184);
-    BitmapFont::drawText(g, "PAGE " + std::to_string(gameListScroll_ / layout.visibleRows + 1) + " / " +
-        std::to_string(std::max(1, (totalItems + layout.visibleRows - 1) / layout.visibleRows)), w - 300, 42, 45, 212, 191);
+    if (hasActions) {
+        const int ax = w - 64 - actionWidth;
+        BitmapFont::drawText(g, "ACTIONS", ax + 16, 136, 148, 163, 184);
+        for (int i = 0; i < kRomActionCount; ++i) {
+            const int ay = 180 + i * 120;
+            const bool focus = gameActionsFocused_ && gameActionIndex_ == i;
+            drawCard(g, {ax, ay, actionWidth, 104}, focus, focus);
+            BitmapFont::drawText(g, kRomActionLabels[i][0], ax + 16, ay + 18, 241, 245, 249);
+            BitmapFont::drawText(g, kRomActionLabels[i][1], ax + 16, ay + 54, 241, 245, 249);
+        }
+    }
+    BitmapFont::drawText(g, gameActionsFocused_ ? "UP/DOWN: ACTION  OK: OPEN  LEFT: GAMES" :
+        (hasActions ? "UP/DOWN: GAME  OK: PLAY  RIGHT: ACTIONS" : "UP/DOWN: GAME  OK: PLAY  BACK: RETURN"),
+        64, h - 82, 148, 163, 184);
     if (games.empty()) {
         BitmapFont::drawText(
             g,
-            "NO GAMES - CHANGE THE SOURCE DIRECTORY",
+            "NO GAMES - RIGHT FOR SOURCES",
             64,
             h - 114,
             148,
@@ -2654,45 +2625,62 @@ void TvFrontendApp::renderAssignControllers(kit2d::Graphics& g, int w, int h) {
     BitmapFont::drawText(g, sub, 64, 92, 148, 163, 184);
 
     const int count = portAssigner_.maxPorts();
-    const int columns = count > 2 ? 3 : count + 1;
-    const int gap = 20;
-    const int cardWidth = (w - 128 - gap * (columns - 1)) / columns;
-    const int cardHeight = count > 2 ? 145 : 300;
-    for (int visual = 0; visual <= count; ++visual) {
-        const int row = visual / columns;
-        const int column = visual % columns;
-        const int x = 64 + column * (cardWidth + gap);
-        const int y = 160 + row * (cardHeight + gap);
-        const int port = visual == 0 ? 0 : visual == 1 ? -1 : visual - 1;
+    const bool fourPlayers = count > 2;
+    const int cardWidth = (w - 168) / 3;
+    const int cardHeight = fourPlayers ? (h - 324) / 3 : std::clamp(h - 340, 280, 480);
+    const int centreX = (w - cardWidth) / 2;
+    const int centreY = fourPlayers ? 144 + cardHeight + 16 : (h - 180 - cardHeight) / 2;
+    const auto* adapter = registry_.findAdapter(selectedConsole_);
+    auto drawDevice = [&](const input::DeviceIdentity& device, const kit2d::Rect& bounds) {
+        if (device.kind == input::ControllerKind::Keyboard) ControllerDiagram::drawKeyboard(g, bounds);
+        else if (adapter) ControllerDiagram::drawController(g, bounds, *adapter, std::nullopt);
+    };
+    constexpr const char* directions[] {"LEFT", "RIGHT", "UP", "DOWN"};
+    for (int port = -1; port < count; ++port) {
+        int x = centreX, y = centreY;
+        if (port == 0) x = 64;
+        if (port == 1) x = w - 64 - cardWidth;
+        if (port == 2) y = 144;
+        if (port == 3) y = 144 + 2 * (cardHeight + 16);
         const auto assigned = port >= 0 ? portAssigner_.deviceForPort(port) : std::nullopt;
         drawCard(g, {x, y, cardWidth, cardHeight}, assigned.has_value());
         BitmapFont::drawTextCentered(g, port < 0 ? "UNASSIGNED" : "PLAYER " + std::to_string(port + 1),
-            x + cardWidth / 2, y + 18, 241, 245, 249);
+            x + cardWidth / 2, y + 14, 241, 245, 249);
         if (assigned) {
             const auto device = deviceRegistry_.findIdentity(*assigned);
-            BitmapFont::drawTextCentered(g, BitmapFont::fitText(device ? device->displayName : "GAMEPAD", cardWidth - 24),
-                x + cardWidth / 2, y + 64, 45, 212, 191);
-            BitmapFont::drawTextCentered(g, "READY", x + cardWidth / 2, y + 104, 148, 163, 184);
+            if (device) {
+                const int iconHeight = std::max(28, cardHeight - 104);
+                drawDevice(*device, {x + 24, y + 50, cardWidth - 48, iconHeight});
+                BitmapFont::drawTextCentered(g, BitmapFont::fitText(device->displayName, cardWidth - 24),
+                    x + cardWidth / 2, y + cardHeight - 40, 45, 212, 191);
+            }
         } else if (port < 0) {
-            int lineY = y + 64;
-            for (const auto& device : portAssigner_.unassignedDevices()) {
-                if (lineY + 28 > y + cardHeight) break;
-                BitmapFont::drawTextCentered(g, BitmapFont::fitText(device.displayName, cardWidth - 24),
-                    x + cardWidth / 2, lineY, 226, 232, 240);
-                lineY += 38;
+            const auto devices = portAssigner_.unassignedDevices();
+            const int columns = devices.size() > 3 ? 2 : 1;
+            const int rows = std::max(1, (static_cast<int>(devices.size()) + columns - 1) / columns);
+            const int cellHeight = (cardHeight - 54) / rows;
+            const int cellWidth = (cardWidth - 24) / columns;
+            for (std::size_t i = 0; i < devices.size(); ++i) {
+                const int dx = x + 12 + (static_cast<int>(i) % columns) * cellWidth;
+                const int dy = y + 48 + (static_cast<int>(i) / columns) * cellHeight;
+                const int iconWidth = std::min(70, cellWidth / 3);
+                drawDevice(devices[i], {dx, dy, iconWidth, std::max(12, cellHeight - 4)});
+                BitmapFont::drawText(g, BitmapFont::fitText(devices[i].displayName, cellWidth - iconWidth - 6),
+                    dx + iconWidth + 6, dy + std::max(0, (cellHeight - 18) / 2), 226, 232, 240);
             }
         } else {
-            BitmapFont::drawTextCentered(g, port == 0 ? "LEFT TO JOIN" : "OPTIONAL", x + cardWidth / 2, y + 64, 148, 163, 184);
+            BitmapFont::drawTextCentered(g, std::string(directions[port]) + " TO JOIN",
+                x + cardWidth / 2, y + cardHeight / 2, 148, 163, 184);
         }
     }
 
-    // Start CTA button
-    if (deviceRegistry_.isConnected(input::kKeyboardControllers[0])) {
-        BitmapFont::drawText(g, "KEYBOARDS: USE EACH CONFIGURED LEFT/RIGHT TO CHOOSE A PLAYER", 64, h - 190, 148, 163, 184);
-    }
-    const kit2d::Rect startBtn { w / 2 - 190, h - 150, 380, 58 };
+    BitmapFont::drawTextCentered(g, fourPlayers ? "LEFT: P1   RIGHT: P2   UP: P3   DOWN: P4" :
+        (count == 1 ? "LEFT: PLAYER 1" : "LEFT: PLAYER 1   RIGHT: PLAYER 2"), w / 2, h - 144, 148, 163, 184);
+    BitmapFont::drawTextCentered(g, "USE YOUR DEVICE DIRECTIONS - MOVE INWARD TO UNASSIGN", w / 2, h - 117, 148, 163, 184);
+    const kit2d::Rect startBtn { w / 2 - 190, h - 80, 380, 52 };
     drawCard(g, startBtn, portAssigner_.canStartGame(), portAssigner_.canStartGame());
-    BitmapFont::drawTextCentered(g, assignmentReturnsToPause_ ? "OK: CONTINUE" : "START: PLAY", w / 2, startBtn.y + 20, 241, 245, 249);
+    BitmapFont::drawTextCentered(g, assignmentReturnsToPause_ ? "OK: CONTINUE" : "START: PLAY", w / 2, startBtn.y + 17, 241, 245, 249);
+
 }
 
 void TvFrontendApp::renderCheats(kit2d::Graphics& g, int w, int h) {

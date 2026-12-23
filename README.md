@@ -12,6 +12,9 @@ extensions, while keeping ZIPs and folders available. The picker supplies a
 custom Play action and keeps folder favourites; file-management actions are
 disabled. Folder selection shows directories only. Holding Up/Down continues
 moving selection, and Kit2D's optional text module supplies smooth browser fonts.
+When KitFS selects its phone layout, touch drags scroll the list pixel by pixel;
+release continues with decelerating momentum, bounded by the list ends. TV
+controller and keyboard selection navigation remain unchanged.
 
 A controller-first, multi-console emulator frontend built for the living room (**Android TV / Google TV** and **Apple TV / tvOS** only).
 
@@ -23,11 +26,11 @@ A controller-first, multi-console emulator frontend built for the living room (*
   - Consistent 28-pixel menu text (twice the former standard size), taller rows, width-aware UTF-8 labels and responsive paging, including the KitFS source browser.
   - Vertical starting menu: NES, SNES, Sega Genesis, Nintendo 64, PlayStation and Game Boy (GB/GBC/GBA), followed by a separated **Reconfigure Navigation** entry at the bottom. Choose a console to load its default core and open **ROMs / Configure Controller / Video / Settings**. Default native builds bundle FCEUmm, Supafaust, ares Mega Drive, mGBA, Beetle PSX, PCSX-ReARMed and Mupen64Plus-Next with accelerated GLideN64.
   - Lists use the available page height instead of a fixed entry limit, with space reserved for an open cheat keyboard.
-  - **ROMs**: highlighted full list, Up/Down to select, Right/Left for next/previous page, and **Change Source Directory** (also the Menu shortcut) using KitFS Local / WebDAV / FTP / SMB sources. Listings use directory metadata only; ROM contents and identity are read when a game is selected. Plain ROMs and ZIPs (stored or deflated, including nested filenames) load from their original source into memory; ZIPs with multiple games show a game picker. The bundled FCEUmm core accepts raw ROM bytes. File-based cores with libretro VFS support stream seekable remote files directly through KitFS, including PlayStation CUE track companions. Other file-based cores use a session temporary file; local files stay at their source. No ROM is imported into app storage. Saves remain tied to the decompressed ROM identity, shared by plain and zipped copies.
+  - **ROMs**: highlighted full list with Up/Down selection and scrolling. Right opens the **Actions** panel; another Right (or Up/Down) selects **Browse for ROM File** or **Change Source Directory**. Left returns to games without paging. Source selection works using KitFS Local / WebDAV / FTP / SMB sources. Listings use directory metadata only; ROM contents and identity are read when a game is selected. Plain ROMs and ZIPs (stored or deflated, including nested filenames) load from their original source into memory; ZIPs with multiple games show a game picker. The bundled FCEUmm core accepts raw ROM bytes. File-based cores with libretro VFS support stream seekable remote files directly through KitFS, including PlayStation CUE track companions. Other file-based cores use a session temporary file; local files stay at their source. No ROM is imported into app storage. Saves remain tied to the decompressed ROM identity, shared by plain and zipped copies.
   - **Video**: per-core saved aspect ratio, integer scaling, nearest/linear filtering, plus the core's advertised video, graphics, system and accuracy options (palette, overscan, NTSC filtering, sprite limits, etc., according to core capabilities). Settings that initialize at ROM load apply on the next launch.
   - Hold any navigation direction to keep moving through menus, game lists, settings and the file browser. A single press moves once; after 350 ms, movement repeats every 85 ms and stops when released. Works with configured D-pads, sticks, keyboards and remotes; controller setup retains its two-second capture behavior.
   - A connected keyboard provides two independent controllers: **Keyboard 1 (Left)** and **Keyboard 2 (Right)**. Open **Configure Controller** using the keyboard to see both setup sections; press OK on a gamepad there to configure that gamepad instead. Record each key with the same two-second hold and release; the last release saves automatically. Escape cancels, F1 returns to the previous prompt and F2 skips. Keys already used by the other keyboard side are protected from accidental overlap.
-  - Keyboard defaults: Keyboard 1 uses **WASD**, **F/G**, **R/T** (NES turbo), **1/2** (Select/Start); Keyboard 2 uses **arrows**, **O/P**, **[/]** (NES turbo), **Backspace/Enter** (Select/Start). In player selection, use each side's configured Left/Right to move it to a player slot, then Enter to play. Either side can be Player 1 or Player 2, and keyboards can play alongside gamepads. Mappings and player preferences persist independently. During gameplay Escape opens the pause menu; ordinary menu letter shortcuts remain available as gameplay keys. Native analog directions can also be mapped to keys.
+  - Keyboard defaults: Keyboard 1 uses **WASD**, **F/G**, **R/T** (NES turbo), **1/2** (Select/Start); Keyboard 2 uses **arrows**, **O/P**, **[/]** (NES turbo), **Backspace/Enter** (Select/Start). In player selection, Left/Right choose Players 1/2; four-player games add Up/Down for Players 3/4. Keyboard and controller images move to those positions. Keyboards always require manual assignment; only a sole connected gamepad automatically joins Player 1. Press Enter to play. Either side can be Player 1 or Player 2, and keyboards can play alongside gamepads. Gameplay and navigation mappings persist independently; saved player assignments do not preselect devices. During gameplay Escape opens the pause menu; ordinary menu letter shortcuts remain available as gameplay keys. Native analog directions can also be mapped to keys.
   - New gamepads immediately enter a separate **Navigation** setup for OK, Back, the four D-pad directions and the in-game menu hotkey, each captured by a continuous two-second hold with a filling progress bar. Profiles persist independently of emulator bindings; known controllers reuse their saved navigation on reconnect. During gameplay, setup pauses the game, then opens player-side assignment and returns to the pause dialog; gameplay resumes only when requested.
   - **Configure Controller** detects the entering gamepad and shows two sections on the same page: **Buttons** above and **Analog** below. Up/Down selects a section; OK starts its independent wizard inline. Both diagrams remain visible. Button diagrams omit analog sticks; NES/SNES/Sega/GB/GBC/GBA and N64 show one stick in the analog section, PS1 shows two. Each section saves automatically after the final two-second hold is released; there are no dedicated L3/R3 prompts or normal approval step. Saving or cancelling one preserves the other's bindings. Select and Start remain last in the buttons wizard. Keyboard Escape / remote Back cancels the active wizard; Left/Right moves back/skips.
   - **In-game menu**: **Resume / Save / Load / Reset / Cheats / Close**. Back always resumes the game directly. Reset restarts the game and resumes while preserving saves and reapplying cheats. Cheats are available here for the active game.
@@ -63,7 +66,7 @@ Launch with a user-provided console ROM (local path or KitFS URI) or pre-configu
 
 ## Platform Targets
 
-- **Android TV / Google TV (ARM64, Leanback TV only)**: see `targets/android-tv/README.md`
+- **Android TV / Google TV (ARM64 + ARM32 universal APK, Leanback TV only)**: see `targets/android-tv/README.md`
 - **Apple TV (native tvOS, Metal, GCController)**: see `targets/tvos/README.md`
 - **Architecture & Licensing**: see `docs/ARCHITECTURE.md` and `docs/LICENSES.md`
 
@@ -85,7 +88,13 @@ this is not zero-copy rendering. For software rendering, choose Angrylion and
 CXD4 in the core's VIDEO options, then restart the game. Resolution changes
 also take effect on game restart. Next's extra renderer
 thread and GPLv3-only xBRZ filters are unavailable in this build. Apple builds
-use a CPU interpreter without JIT; Android ARM64 enables its CPU dynarec.
+use a CPU interpreter without JIT; Android ARM64 and ARM32 enable their CPU dynarecs.
+The generated ARM coroutine overlays preserve ABI-required floating-point registers;
+`tests/Arm32CoroutineTests.c` exercises ARM32 preservation on the target device.
+The generic EGL build uses allocated GLES textures and pixel buffers for GLideN64
+color-buffer readback. EGL-image support is advertised only when its Android
+buffer-initialization reader is compiled; EGL extension availability alone is not
+sufficient. This keeps hardware framebuffer-to-RDRAM copies valid on Mali drivers.
 
 Existing N64 ROM folders, indexed titles/favourites, controller mappings and
 frontend aspect/scaling/filtering preferences migrate from ParaLLEl. The
@@ -94,7 +103,8 @@ ParaLLEl save states remain on disk but cannot be loaded by Next. Core-specific
 video options are reset rather than guessing incompatible equivalents.
 
 Genesis supports standard cartridges, two six-button pads, save states and
-header-declared SRAM. No BIOS is required. Sega CD, 32X, EEPROM and special
+header-declared SRAM. The active game viewport excludes overscan and blanking
+artifacts automatically. No BIOS is required. Sega CD, 32X, EEPROM and special
 cartridge hardware are outside this adapter's scope. Existing BlastEm ROM
 folder settings and controller profiles carry over, not core-specific states.
 
@@ -124,6 +134,10 @@ and stage libraries in `build/cores`. Disable this with
 `-DRETROBLAST_BUILD_ADDITIONAL_CORES=OFF` to use your own cores, or provide
 `-DRETROBLAST_PREBUILT_CORE_DIR=/path/to/cores` for a target-specific build.
 Android instructions are in [targets/android-tv/README.md](targets/android-tv/README.md).
+For ROMs and ZIPs in shared TV storage, accept **ROM folder access** on launch
+and enable Android's all-files access on Android 11+. Without that grant, scoped
+storage may show folders but hide ROM files. Network and app-owned sources remain
+available without it.
 The new cores have not yet been packaged as static or signed tvOS frameworks.
 
 PS1 and N64 currently use software rendering. Their performance depends on the

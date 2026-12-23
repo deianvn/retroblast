@@ -136,6 +136,11 @@ struct Genesis final : ares::Platform {
             unload();
             return false;
         }
+        // Ares defaults to exposing the analog overscan region, including
+        // palette writes made during blanking. Present its active viewport
+        // instead; the VDP handles PAL/NTSC and interlaced dimensions itself.
+        for (auto screen : root->find<Node::Video::Screen>())
+            screen->setOverscan(false);
         md::cartridgeSlot.port->allocate();
         md::cartridgeSlot.port->connect();
         for (auto port : {md::controllerPort1.port, md::controllerPort2.port}) {

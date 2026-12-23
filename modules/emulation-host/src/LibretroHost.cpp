@@ -1,6 +1,7 @@
 #include "retroblast/host/LibretroHost.hpp"
 #include "retroblast/host/CoreFileSystem.hpp"
 #include "HardwareVideo.hpp"
+#include <kit2d/core/Log.hpp>
 
 #include <algorithm>
 #include <cctype>
@@ -276,6 +277,7 @@ bool LibretroHost::loadRom(
     timingInfo_.aspectRatio = avInfo_.geometry.aspect_ratio > 0.0f
         ? avInfo_.geometry.aspect_ratio
         : (static_cast<float>(timingInfo_.baseWidth) / static_cast<float>(timingInfo_.baseHeight));
+    publishTimingInfo();
 
     const std::uint8_t ports = adapter_ ? adapter_->profile().maxPorts : 2;
     for (unsigned port = 0; port < ports; ++port) {
@@ -568,8 +570,13 @@ HostState LibretroHost::state() const noexcept {
 }
 
 CoreTimingInfo LibretroHost::timingInfo() const {
-    std::lock_guard<std::recursive_mutex> lock(coreMutex_);
-    return timingInfo_;
+    std::lock_guard<std::mutex> lock(timingMutex_);
+    return publishedTimingInfo_;
+}
+
+void LibretroHost::publishTimingInfo() {
+    std::lock_guard<std::mutex> lock(timingMutex_);
+    publishedTimingInfo_ = timingInfo_;
 }
 
 std::string LibretroHost::coreVersion() const {
@@ -945,6 +952,7 @@ bool LibretroHost::handleEnvironment(unsigned cmd, void* data) {
         if (geom->aspect_ratio > 0.0f) {
             timingInfo_.aspectRatio = geom->aspect_ratio;
         }
+        publishTimingInfo();
         return true;
     }
     case RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO: {
@@ -969,9 +977,11 @@ bool LibretroHost::handleEnvironment(unsigned cmd, void* data) {
         if (avInfo_.geometry.aspect_ratio > 0.0f) {
             timingInfo_.aspectRatio = avInfo_.geometry.aspect_ratio;
         }
+        publishTimingInfo();
         return true;
     }
     case RETRO_ENVIRONMENT_SHUTDOWN:
+        emitLog(RETRO_LOG_WARN, "Core requested emulation shutdown");
         shutdownRequested_.store(true);
         return true;
     case RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS:
@@ -1073,7 +1083,12 @@ std::int16_t LibretroHost::handleInputState(
 void LibretroHost::emitLog(int level, const std::string& message) {
     if (logger_) {
         logger_(level, message);
+        return;
     }
+    const auto text = coreDescriptor_.coreId + ": " + message;
+    if (level >= RETRO_LOG_ERROR) kit2d::logError(text.c_str());
+    else if (level == RETRO_LOG_WARN) kit2d::logWarning(text.c_str());
+    else if (level == RETRO_LOG_INFO) kit2d::logInfo(text.c_str());
 }
 
 } // namespace retroblast::host

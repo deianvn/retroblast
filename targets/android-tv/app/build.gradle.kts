@@ -4,6 +4,8 @@ plugins {
 
 val kit2dAndroidJava = rootProject.file("../../.deps/kit2d-android/java")
 val kit2dProguard = rootProject.file("../../.deps/kit2d-android/kit2d-events.pro")
+val androidAbis = listOf("arm64-v8a", "armeabi-v7a")
+val emulatorCoreJniLibs = layout.buildDirectory.dir("generated/emulatorCores")
 
 android {
     namespace = "com.retroblast.tv"
@@ -17,9 +19,8 @@ android {
         versionCode = 1
         versionName = "0.2.0"
 
-        // ARM64 target first (NVIDIA Shield TV, Xiaomi TV Box / Google TV).
         ndk {
-            abiFilters += listOf("arm64-v8a")
+            abiFilters += androidAbis
         }
 
         externalNativeBuild {
@@ -39,6 +40,7 @@ android {
             assets.srcDir(rootProject.file("../../../kitfs/assets"))
             assets.srcDir(layout.buildDirectory.dir("generated/licenseAssets"))
             java.srcDir(kit2dAndroidJava)
+            jniLibs.setSrcDirs(listOf(emulatorCoreJniLibs))
         }
     }
 
@@ -50,6 +52,16 @@ android {
     }
 
     buildTypes {
+        debug {
+            externalNativeBuild {
+                cmake {
+                    arguments += listOf(
+                        "-DCMAKE_C_FLAGS_DEBUG=-O2 -g",
+                        "-DCMAKE_CXX_FLAGS_DEBUG=-O2 -g"
+                    )
+                }
+            }
+        }
         release {
             isMinifyEnabled = false
             if (kit2dProguard.exists()) {
@@ -80,25 +92,31 @@ val prepareLicenseAssets by tasks.registering(Sync::class) {
 }
 tasks.named("preBuild") { dependsOn(prepareLicenseAssets) }
 
-val prepareEmulatorCores by tasks.registering(Exec::class) {
-    workingDir(rootProject.file("../.."))
-    inputs.file(rootProject.file("../../cmake/cores.json"))
-    inputs.dir(rootProject.file("../../cores/ares-md"))
-    inputs.file(rootProject.file("../../scripts/build_cores.py"))
-    inputs.file(rootProject.file("../../scripts/build_mupen_next.py"))
-    inputs.file(rootProject.file("../../scripts/collect_core_notices.py"))
-    // Refresh staged notices even when no core needs recompilation.
-    inputs.file(rootProject.file("../../LICENSE"))
-    inputs.file(rootProject.file("../../NOTICE"))
-    inputs.file(rootProject.file("../../docs/LICENSES.md"))
-    inputs.file(rootProject.file("../../docs/GPLV2-MIGRATION.md"))
-    inputs.dir(rootProject.file("../../licenses"))
-    outputs.dir(file("src/main/jniLibs/arm64-v8a"))
-    doFirst {
-        commandLine("python3", "scripts/build_cores.py", "--platform", "android",
-            "--ndk", androidComponents.sdkComponents.sdkDirectory.get().asFile.resolve("ndk/${android.ndkVersion}").absolutePath,
-            "--build-dir", "build/android-cores",
-            "--output-dir", "targets/android-tv/app/src/main/jniLibs/arm64-v8a")
+val prepareEmulatorCoreAbis = androidAbis.map { abi ->
+    tasks.register<Exec>("prepareEmulatorCores" + abi.replace("-", "").replaceFirstChar { it.uppercase() }) {
+        workingDir(rootProject.file("../.."))
+        inputs.file(rootProject.file("../../cmake/cores.json"))
+        inputs.dir(rootProject.file("../../cores/ares-md"))
+        inputs.file(rootProject.file("../../scripts/build_cores.py"))
+        inputs.file(rootProject.file("../../scripts/build_mupen_next.py"))
+        inputs.file(rootProject.file("../../scripts/collect_core_notices.py"))
+        // Refresh staged notices even when no core needs recompilation.
+        inputs.file(rootProject.file("../../LICENSE"))
+        inputs.file(rootProject.file("../../NOTICE"))
+        inputs.file(rootProject.file("../../docs/LICENSES.md"))
+        inputs.file(rootProject.file("../../docs/GPLV2-MIGRATION.md"))
+        inputs.dir(rootProject.file("../../licenses"))
+        outputs.dir(emulatorCoreJniLibs.map { it.dir(abi) })
+        doFirst {
+            commandLine("python3", "scripts/build_cores.py", "--platform", "android",
+                "--abi", abi,
+                "--ndk", androidComponents.sdkComponents.sdkDirectory.get().asFile.resolve("ndk/${android.ndkVersion}").absolutePath,
+                "--build-dir", if (abi == "arm64-v8a") "build/android-cores" else "build/android-cores/$abi",
+                "--output-dir", emulatorCoreJniLibs.get().dir(abi).asFile.absolutePath)
+        }
     }
+}
+val prepareEmulatorCores by tasks.registering {
+    dependsOn(prepareEmulatorCoreAbis)
 }
 tasks.named("preBuild") { dependsOn(prepareEmulatorCores) }

@@ -1,6 +1,6 @@
 # RetroBlast menu reference and tutorial guide for AI agents
 
-Last checked against the source: **2026-12-22**.
+Last checked against the source: **2026-12-23**.
 
 This is the repository's maintained reference for explaining RetroBlast to people.
 It describes implemented behavior, including the split keyboard controllers and
@@ -28,7 +28,7 @@ packaging instructions remain in [README.md](README.md).
 | Up / Down | Move through the current list or setup section. Holding a direction repeats after 350 ms, every 85 ms thereafter. |
 | OK | Open or activate the highlighted item. Recording a controller input instead requires a continuous two-second hold, followed by release. |
 | Back | Usually return or cancel. On the home screen it exits the frontend. On the pause menu it resumes gameplay directly. In the file browser it can navigate to a parent before leaving. |
-| Left / Right | Depends on screen: game-list pages, setting values, player assignment, keyboard keys, or Recent/Archive panes. |
+| Left / Right | Depends on screen: game-list Actions focus, setting values, player assignment, keyboard keys, or Recent/Archive panes. |
 | Menu | A context action whose meaning is listed per screen. During gameplay use the configured in-game menu shortcut. |
 | Start | Starts/continues player assignment. Also opens save actions where documented. It is separate from the game's Start action. |
 
@@ -48,9 +48,9 @@ SELECT CONSOLE
   NES / SNES / Sega Genesis / Nintendo 64 / PlayStation / Game Boy
     ROMS
       <game> -> LOADING... -> SELECT CONTROLLERS -> LOADING... -> game
-      BROWSE FOR ROM FILE -> KitFS file browser
-      CHANGE SOURCE DIRECTORY -> folder picker or per-core folder list
-      CORE FOLDERS & SOURCES -> all core folders and network sources
+      ACTIONS [Right]
+        BROWSE FOR ROM FILE -> KitFS file browser
+        CHANGE SOURCE DIRECTORY -> folder picker or per-core folder list
     CONFIGURE CONTROLLER
       gamepad: BUTTONS / ANALOG
       keyboard: KEYBOARD 1 / LEFT and KEYBOARD 2 / RIGHT
@@ -85,7 +85,7 @@ and opens its submenu, with ROMS initially selected. Back exits the frontend.
 |---|---|---|
 | NES | FCEUmm | NES Game Genie cheats use six or eight allowed letters. |
 | SNES | Supafaust | Available core options differ from older SNES integrations. |
-| Sega Genesis | ares Mega Drive | Standard cartridge ROMs, two six-button controllers, no BIOS. Existing ROM folders migrate from BlastEm; save states are core-specific. |
+| Sega Genesis | ares Mega Drive | Standard cartridge ROMs, two six-button controllers, no BIOS. The active game viewport excludes overscan and blanking artifacts automatically. Existing ROM folders migrate from BlastEm; save states are core-specific. |
 | Nintendo 64 | Mupen64Plus-Next, accelerated GLideN64 | Four ports; independent C-buttons and existing stick mappings are preserved. VIDEO offers Angrylion/CXD4 as an explicit software alternative; restart the game after changing renderer. No xBRZ or extra renderer thread. ParaLLEl states are incompatible; ROM folders, library metadata, frontend video preferences and cartridge/pak saves carry over. |
 | PlayStation | Auto, Beetle PSX or PCSX-ReARMed | Core preference is under SETTINGS. BIOS and multi-disc behavior are described below. |
 | Game Boy | mGBA family | One menu covers GB, GBC and GBA; the ROM format chooses the model. |
@@ -109,18 +109,18 @@ Missing cores can prevent ROM/controller/video actions from opening successfully
 | Item/action | What it does |
 |---|---|
 | `<game title>` + OK | Begins loading that game, then player assignment. |
-| Up / Down | Select individual games and trailing actions. |
-| Left / Right | Previous/next page of the game list; these do not switch save panes here. |
+| Up / Down | Select games and scroll vertically; inside Actions, select an action. |
+| Right | Enter the Actions panel; another Right advances to the next action. |
+| Left | Return from Actions to the same selected game; never pages games. |
 | BROWSE FOR ROM FILE | Open KitFS with the selected console's extension filter and the custom Play action. |
 | CHANGE SOURCE DIRECTORY | Pick the core's ROM directory. If the console has multiple registered cores, first choose the core folder to edit. |
-| CORE FOLDERS & SOURCES | Open the complete core-folder/source configuration screen. |
-| Menu | Shortcut to the console's default-core ROM-folder picker. |
-| Back | Return to the console submenu. |
+| Menu | Open the Actions panel. |
+| Back | Close Actions first; from the game list, return to the console submenu. |
 
 Folder listings do not import ROMs. Cartridge ROMs are read from their original
 source when selected. ZIPs with one matching game load that member; ZIPs with
 several matching games open a list headed **CHOOSE A GAME FROM THIS ZIP ARCHIVE**.
-Choose a member and press OK. ZIP-member lists do not have the three source actions.
+Choose a member and press OK. ZIP-member lists use Up/Down and do not have the Actions panel. Source and browsing actions are in the right panel, not at the bottom of the games.
 Game Boy ZIP collections can contain several supported Game Boy models.
 
 The animated **LOADING...** screen can show **READING ROM**, **OPENING ZIP ARCHIVE**,
@@ -136,6 +136,20 @@ session file; do not promise every core streams every format.
 
 ## File browser, source registration and core folders
 
+On Android TV, the **ROM folder access** startup prompt requests access to shared
+local ROM storage. On Android 11+, **Open settings** leads to Android's all-files
+access screen; enable it for RetroBlast. On Android 8–10, **Allow** requests read
+access. **Not now**, denial or Back keeps network/app-owned sources available but
+does not grant shared-storage access. Android can expose folders while hiding
+non-media files such as NES ROMs and ZIPs. After granting access, reopen the folder;
+restart RetroBlast if an already configured ROM list needs rescanning. See the
+[Android TV guide](targets/android-tv/README.md#local-rom-storage-access).
+
+In KitFS, Left opens Settings over the left side of the file list, including at
+Sources root. Desktop users can also click SETTINGS beside the list heading.
+Phones use the top-right sliders icon. The panel contains Hidden files and Filename encoding; Up/Down and OK or a tap changes a setting.
+Right/Back, or a tap outside, closes it without changing the selected file.
+
 The browser shows configured/local sources, discovered network sources and folder
 favourites where available. Discovery depends on the network; entering a server
 manually is a supported alternative. OK opens a source or folder. Files are
@@ -143,6 +157,14 @@ filtered for the selected console; Game Boy browsing combines GB/GBC/GBA formats
 **Play** is RetroBlast's custom file action. Folder favourites remain available;
 copy/cut/paste, archive extraction, executable installation and other general
 file-manager actions are not enabled in RetroBlast's browser.
+
+When KitFS's automatic layout selects the phone layout, vertical touch drags move
+the list by their pixel displacement, rather than snapping whole rows. Partially
+visible rows are clipped to the list viewport and taps use the displayed row
+positions. Releasing a drag continues scrolling with decelerating momentum;
+movement stops at the list ends. A new touch or keyboard/controller navigation
+stops momentum. This shared KitFS behavior does not change TV D-pad navigation
+or make the Leanback-only Android package a phone-targeted app.
 
 For directory selection, enter the intended folder and activate
 **Set as <core display name> ROMs Folder**. **Start** is an additional shortcut to
@@ -283,23 +305,33 @@ This screen appears before an interactive game launch and after in-game new-pad
 registration. It shows PLAYER 1, UNASSIGNED and the other supported PLAYER slots.
 Keyboard entries are **Keyboard 1 (Left)** and **Keyboard 2 (Right)**.
 
-Each gamepad moves itself using its menu Left/Right. Each keyboard side uses its
-configured gameplay D-pad Left/Right. The strip's logical order is:
+Each device moves its own image from the central **UNASSIGNED** area to a
+player position. Gamepads use their menu directions; each keyboard side uses
+its configured gameplay D-pad directions.
 
-```text
-PLAYER 1 <-> UNASSIGNED <-> PLAYER 2 <-> PLAYER 3 <-> PLAYER 4
-```
+| Direction from UNASSIGNED | Player position |
+|---|---|
+| Left | PLAYER 1, left |
+| Right | PLAYER 2, right, when supported |
+| Up | PLAYER 3, above, when supported |
+| Down | PLAYER 4, below, when supported |
 
-Only supported ports appear. From UNASSIGNED, Left claims Player 1 and Right
-claims Player 2. Right from Player 1 returns that device to UNASSIGNED; Left from
-Player 2 does the same. A device cannot silently replace an occupied slot: move
-the existing device out first. Player 1 must be assigned, and pending disconnects
-must be resolved, before starting.
+Two-player games show left and right slots. Four-player games show all four
+positions around the centre. Single-player games expose only PLAYER 1. Moving
+inward returns a device to UNASSIGNED: Right from P1, Left from P2, Down from
+P3 or Up from P4. Pressing outward again leaves it assigned. A device cannot
+replace an occupied slot; move the existing device out first.
 
+Keyboards are never assigned automatically, including from saved preferences
+or after reconnecting. At launch, exactly one connected gamepad is automatically
+assigned to PLAYER 1, ignoring keyboards when counting gamepads. With multiple
+gamepads, every device requires manual assignment. Saved player preferences do
+not preselect slots; gameplay and navigation mappings remain saved independently.
+Keyboard and gamepad images appear in the slot chosen by that device.
+
+Player 1 must be assigned, and pending disconnects resolved, before starting.
 Press OK/Start on **START: PLAY** to begin; the post-registration variant shows
-**OK: CONTINUE** and returns to PAUSED. Preferences are saved by game and device
-identity. A gamepad is preferred for initial Player 1 assignment when available;
-a keyboard can fill Player 1 when no gamepad is available.
+**OK: CONTINUE** and returns to PAUSED.
 
 If an assigned controller disconnects during play, **CONTROLLER DISCONNECTED**
 pauses the game. Reconnect it, or use **SELECT: ASSIGN REPLACEMENT** for player
@@ -322,8 +354,18 @@ Additional rows are provided by the active core. They can include video,
 graphics, system and accuracy options; categorized audio/input/DIP-switch rows
 are filtered out. Do not prescribe a universal palette, resolution or PGXP menu.
 Read the selected row's description and actual values. Some changes take effect
-only when the game is loaded again. PS1/N64 currently use software rendering;
-this frontend does not enable their hardware GPU rendering contexts.
+only when the game is loaded again. N64 defaults to accelerated GLideN64 through
+Kit2D's offscreen GPU context; Angrylion/CXD4 is an explicit software alternative.
+The bundled PS1 cores use software rendering.
+
+Core and GPU host errors use Kit2D's platform logging when no custom log callback
+is installed. On Android, collect the `SDL/APP` logcat tag while reproducing a failed
+launch; the messages identify the core and distinguish an emulation shutdown
+from a frontend quit event. A clean process exit is not evidence of a native
+crash or of missing OpenGL ES support.
+Debug Android builds with OpenGL ES 3.2 also report driver GL errors. Frame-capture
+failures include the current draw/read and host framebuffer status and attachment
+identities; they do not ignore the core's GL error.
 
 ## SETTINGS
 
@@ -448,7 +490,7 @@ NES letters or claim every core supports the same raw-code syntax.
 
 1. Starting on SELECT CONSOLE, finish navigation registration if a new pad prompts for it.
 2. Choose the console, then ROMS.
-3. Highlight CHANGE SOURCE DIRECTORY and press OK. If core rows appear, choose the intended core's SET ROMS FOLDER row.
+3. Press Right to enter ACTIONS, highlight CHANGE SOURCE DIRECTORY with Up/Down (or another Right), and press OK. If core rows appear, choose the intended core's SET ROMS FOLDER row.
 4. Browse to the directory containing the games. Activate Set as <core> ROMs Folder, or use Start to select the directory.
 5. Back in ROMS, highlight a game and press OK. If a ZIP-member list appears, choose the intended member.
 6. Wait for loading, assign a controller/keyboard to PLAYER 1, and activate START: PLAY.
@@ -456,7 +498,7 @@ NES letters or claim every core supports the same raw-code syntax.
 
 ### Add an SMB ROM source
 
-1. Starting in <console> → ROMS, choose BROWSE FOR ROM FILE.
+1. Starting in <console> → ROMS, press Right to enter ACTIONS, then select BROWSE FOR ROM FILE.
 2. At Sources, open Add Source. Choose SMB under PROTOCOL.
 3. Enter the server/share in SERVER/SHARE, for example `192.0.2.10/Games`; fill USER/PASS/DOMAIN only as required by that server.
 4. Choose whether SAVE LOGIN should retain those credentials, then activate ADD & BROWSE.
@@ -478,7 +520,7 @@ NES letters or claim every core supports the same raw-code syntax.
 1. Connect the keyboard. Use it to open <console> → CONFIGURE CONTROLLER.
 2. Configure KEYBOARD 1 / LEFT, then KEYBOARD 2 / RIGHT. Hold each key for two seconds and release; F1/F2 navigate prompts and Escape cancels.
 3. Open a game from ROMS and wait for SELECT CONTROLLERS.
-4. Use each layout's configured Left/Right to choose a player side. If Player 1 is occupied, move that layout/device to UNASSIGNED first.
+4. Press the intended Player 1 layout's configured Left, then the intended Player 2 layout's configured Right. Both layouts start UNASSIGNED. For a four-player console, Up and Down choose Players 3 and 4. Move inward to return to UNASSIGNED if a slot must be freed.
 5. Press Enter/OK to play. Expected result: both layouts control their assigned players, with independent mappings. Single-player consoles still expose only one player slot.
 
 ### Save quickly, or keep a named milestone

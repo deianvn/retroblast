@@ -12,6 +12,7 @@ namespace retroblast::frontend {
 // the currently active action during Controls review or the guided mapping wizard.
 class ControllerDiagram {
 public:
+    static void drawKeyboard(kit2d::Graphics& graphics, const kit2d::Rect& bounds);
     static void drawController(kit2d::Graphics& graphics, const kit2d::Rect& bounds,
         const adapters::ConsoleAdapter& adapter, std::optional<adapters::ActionId> highlightedAction,
         float tilt = 0);

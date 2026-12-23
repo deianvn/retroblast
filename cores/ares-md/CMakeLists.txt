@@ -5,6 +5,7 @@ set(CMAKE_CXX_VISIBILITY_PRESET hidden)
 set(CMAKE_C_VISIBILITY_PRESET hidden)
 set(CMAKE_VISIBILITY_INLINES_HIDDEN ON)
 find_package(Threads REQUIRED)
+option(ARES_MD_BUILD_TESTS "Build device-side ARM32 coroutine regression test" OFF)
 
 # The upstream desktop project also builds UI, firmware resources and other
 # consoles. Only compile the engine units used by the cartridge system here.
@@ -35,10 +36,21 @@ set(generic "nall/recompiler/generic")
 file(COPY "${ARES_SOURCE}/nall/${generic}" DESTINATION "${overlay}/nall/recompiler")
 adapt("${overlay}/${generic}/generic.hpp" "~generic() { resetCompiler(); }" "~generic() = default;")
 
+set(libco "${ARES_SOURCE}/libco/libco.c")
+if(ANDROID AND ANDROID_ABI STREQUAL "armeabi-v7a")
+    configure_file("${libco}" "${overlay}/libco/libco.c" COPYONLY)
+    configure_file("${ARES_SOURCE}/libco/arm.c" "${overlay}/libco/arm.c" COPYONLY)
+    # Spill ABI-preserved VFP registers onto each coroutine's own stack.
+    adapt("${overlay}/libco/arm.c"
+        "  co_swap(co_active_handle = handle, co_previous_handle);"
+        "  co_swap(co_active_handle = handle, co_previous_handle);\n  __asm__ volatile(\"\" ::: \"d8\", \"d9\", \"d10\", \"d11\", \"d12\", \"d13\", \"d14\", \"d15\");")
+    set(libco "${overlay}/libco/libco.c")
+endif()
+
 add_library(ares_md_libretro SHARED
     Libretro.cpp
     Runtime.cpp
-    "${ARES_SOURCE}/libco/libco.c"
+    "${libco}"
     "${ARES_SOURCE}/nall/nall/random.cpp"
     "${ARES_SOURCE}/nall/nall/instruction-set.cpp"
     "${ARES_SOURCE}/thirdparty/qon/qon.cpp"
@@ -50,9 +62,21 @@ add_library(ares_md_libretro SHARED
     "${engine}/component/audio/ym2612/ym2612.cpp"
     "${engine}/component/eeprom/m24c/m24c.cpp")
 target_include_directories(ares_md_libretro SYSTEM PRIVATE
-    "${overlay}" "${engine}" "${ARES_SOURCE}" "${ARES_SOURCE}/nall" "${ARES_SOURCE}/thirdparty"
+    "${overlay}" "${engine}" "${ARES_SOURCE}" "${ARES_SOURCE}/libco" "${ARES_SOURCE}/nall" "${ARES_SOURCE}/thirdparty"
     "../../third_party/libretro-fceumm/src/drivers/libretro/libretro-common/include")
 target_compile_definitions(ares_md_libretro PRIVATE PROFILE_ACCURACY LIBCO_MP)
+if(ANDROID AND ANDROID_ABI STREQUAL "armeabi-v7a")
+    # libco's ARM swap is raw ARM instructions; Thumb compilation can relax its
+    # indirect call into a Thumb branch without the required instruction switch.
+    set_source_files_properties("${libco}" PROPERTIES COMPILE_OPTIONS "-marm")
+    if(ARES_MD_BUILD_TESTS)
+        add_executable(ares-md-arm32-coroutine-tests
+            ../../tests/Arm32CoroutineTests.c
+            "${libco}")
+        target_include_directories(ares-md-arm32-coroutine-tests PRIVATE "${ARES_SOURCE}/libco")
+        target_compile_definitions(ares-md-arm32-coroutine-tests PRIVATE LIBCO_MP)
+    endif()
+endif()
 target_link_libraries(ares_md_libretro PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
 set_target_properties(ares_md_libretro PROPERTIES PREFIX "")
 if(APPLE)

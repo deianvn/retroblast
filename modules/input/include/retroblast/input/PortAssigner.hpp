@@ -35,7 +35,7 @@ struct SavedPortPreference {
 // - Supports self-assignment (each controller moves itself between Unassigned and ports)
 // - Explicit remote assignment and explicit slot swap (never silently replaces a player)
 // - Tracks disconnects and allows reconnect/replacement in any order
-// - Remembers identity preferences (not transient connection indices) for fast launch
+// - Only a sole connected gamepad is selected automatically, always for Player 1
 class PortAssigner {
 public:
     void configure(
@@ -44,13 +44,16 @@ public:
         const std::vector<DeviceIdentity>& connectedDevices
     );
 
+    // Saved assignments are ignored; keyboards always require manual selection.
     void prepopulatePreferences(const std::vector<SavedPortPreference>& preferences);
     std::vector<SavedPortPreference> exportPreferences() const;
 
     // Self-assignment navigation:
-    // Visual strip order: Player 1 <-> Unassigned <-> Player 2 <-> Player 3 <-> Player 4
+    // Left = P1, Right = P2, Up = P3, Down = P4; inward returns to Unassigned.
     AssignmentResult moveLeft(DeviceRuntimeId deviceId);
     AssignmentResult moveRight(DeviceRuntimeId deviceId);
+    AssignmentResult moveUp(DeviceRuntimeId deviceId);
+    AssignmentResult moveDown(DeviceRuntimeId deviceId);
 
     AssignmentResult assignToPort(
         DeviceRuntimeId deviceId,
@@ -74,6 +77,7 @@ public:
     std::uint8_t maxPorts() const noexcept { return maxPorts_; }
 
 private:
+    AssignmentResult moveDirection(DeviceRuntimeId deviceId, int targetPort, int oppositePort);
     const DeviceIdentity* findDevice(DeviceRuntimeId deviceId) const noexcept;
     int findSlotForDevice(DeviceRuntimeId deviceId) const noexcept;
 

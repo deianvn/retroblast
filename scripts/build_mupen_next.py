@@ -56,7 +56,39 @@ def prepare_recipe(source, build):
         load_game_successful = false;
     }
 ''')
+    # Loading, gameplay and save operations can run on different host threads.
+    # Always yield to the caller of this operation, not the loading thread's stack.
+    bridge = bridge.replace('co_switch(game_thread);',
+                            'retro_thread = co_active(); co_switch(game_thread);')
     (frontend / 'libretro.c').write_text(bridge)
+
+    # The pinned ARM64 libco backend omits the ABI-preserved floating-point
+    # registers. A core yield can therefore corrupt the host's target FPS and
+    # bypass its limiter, or corrupt floating-point state inside the core.
+    libco = build / 'libco'
+    shutil.copytree(source / 'libretro-common/libco', libco, dirs_exist_ok=True,
+                    ignore=shutil.ignore_patterns('*.o'))
+    arm = libco / 'aarch64.c'
+    contents = arm.read_text()
+    contents = replace_checked(contents,
+        '      "  stp x16, x30, [x1, #160]\\n"',
+        '      "  stp x16, x30, [x1, #160]\\n"\n' + '\n'.join(
+            f'      "  stp d{i}, d{i+1}, [x1, #{176 + (i-8)*8}]\\n"'
+            for i in range(8, 16, 2)))
+    contents = replace_checked(contents,
+        '      "  ldp x16, x17, [x0, #160]\\n"',
+        '\n'.join(f'      "  ldp d{i}, d{i+1}, [x0, #{176 + (i-8)*8}]\\n"'
+                  for i in range(8, 16, 2)) + '\n' +
+        '      "  ldp x16, x17, [x0, #160]\\n"')
+    contents = replace_checked(contents, '   ptr     = (uint64_t*)handle;',
+                               '   memset(handle, 0, 512);\n   ptr     = (uint64_t*)handle;')
+    arm.write_text(contents)
+    arm32 = libco / 'armeabi.c'
+    arm32.write_text(replace_checked(arm32.read_text(),
+        '   co_switch_arm(co_active_handle = handle, co_previous_handle);',
+        '''   co_switch_arm(co_active_handle = handle, co_previous_handle);
+   /* Spill ABI-preserved VFP registers onto each coroutine's own stack. */
+   __asm__ volatile("" ::: "d8", "d9", "d10", "d11", "d12", "d13", "d14", "d15");'''))
     options, count = re.subn(r'^.*\{"[2-6]xBRZ", NULL\},\n', '',
                             (source / 'libretro/libretro_core_options.h').read_text(), flags=re.MULTILINE)
     if count != 5:
@@ -74,14 +106,29 @@ def prepare_recipe(source, build):
         'enableVertexAttribArray(rectAttrib::barycoords, true)',
         'enableVertexAttribArray(rectAttrib::barycoords, _glinfo.coverage)'))
 
+    gl_info_source = drawer_source.with_name('opengl_GLInfo.cpp')
+    gl_info = build / gl_info_source.name
+    # Only the Android reader initializes EGL-image framebuffer textures.
+    # Advertising it in the generic EGL/PBO build leaves the texture unallocated.
+    gl_info.write_text(replace_checked(gl_info_source.read_text(),
+        '\teglImage = (Utils::isEGLExtensionSupported("EGL_KHR_image_base") || Utils::isEGLExtensionSupported("EGL_KHR_image"));',
+        '''#if defined(EGL) && defined(OS_ANDROID)
+\teglImage = (Utils::isEGLExtensionSupported("EGL_KHR_image_base") || Utils::isEGLExtensionSupported("EGL_KHR_image"));
+#else
+\teglImage = false;
+#endif'''))
+
     common = replace_checked((source / 'Makefile.common').read_text(),
                              '$(VIDEODIR_GLIDEN64)/src/GLideNHQ/TextureFilters_xbrz.cpp', '')
     common = common.replace('$(VIDEODIR_GLIDEN64)/src/GLideNHQ/', str(filters) + '/')
     common = replace_checked(common, '$(LIBRETRO_DIR)/libretro.c', str(frontend / 'libretro.c'))
+    common = replace_checked(common, '$(LIBRETRO_COMM_DIR)/libco/libco.c', str(libco / 'libco.c'))
     common = replace_checked(common, 'CFLAGS += $(shell pkg-config --cflags zlib)', '')
     common = replace_checked(common, 'LDFLAGS += $(shell pkg-config --libs zlib)', 'LDFLAGS += -lz')
     common = replace_checked(common, '$(VIDEODIR_GLIDEN64)/src/Graphics/OpenGLContext/opengl_BufferedDrawer.cpp',
                              str(drawer))
+    common = replace_checked(common, '$(VIDEODIR_GLIDEN64)/src/Graphics/OpenGLContext/opengl_GLInfo.cpp',
+                             str(gl_info))
     common += f'\nINCFLAGS += -I{original} -I{drawer_source.parent}\n'
     (build / 'Makefile.common').write_text(common)
     recipe = replace_checked((source / 'Makefile').read_text(),

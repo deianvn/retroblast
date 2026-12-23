@@ -50,6 +50,32 @@ namespace retroblast::host {
             return true;
         try {
             hardware_->initialize(avInfo_.geometry.max_width, avInfo_.geometry.max_height);
+#if defined(__ANDROID__) && !defined(NDEBUG)
+            kit2d::OffscreenGlContext::Binding binding(hardware_->context);
+            auto getInteger = reinterpret_cast<void (*)(unsigned, int*)>(
+                hardware_->context.getProcAddress("glGetIntegerv"));
+            int major {}, minor {};
+            getInteger(0x821b /* MAJOR_VERSION */, &major);
+            getInteger(0x821c /* MINOR_VERSION */, &minor);
+            if (major > 3 || (major == 3 && minor >= 2)) {
+                using DebugCallback = void (*)(unsigned, unsigned, unsigned, unsigned, int,
+                    const char*, const void*);
+                auto setCallback = reinterpret_cast<void (*)(DebugCallback, const void*)>(
+                    hardware_->context.getProcAddress("glDebugMessageCallback"));
+                auto enable = reinterpret_cast<void (*)(unsigned)>(
+                    hardware_->context.getProcAddress("glEnable"));
+                if (setCallback && enable) {
+                    setCallback([](unsigned, unsigned type, unsigned, unsigned, int,
+                        const char* message, const void* user) {
+                        if (type == 0x824c /* DEBUG_TYPE_ERROR */)
+                            static_cast<LibretroHost*>(const_cast<void*>(user))->emitLog(
+                                RETRO_LOG_ERROR, std::string("GPU driver: ") + message);
+                    }, this);
+                    enable(0x92e0 /* DEBUG_OUTPUT */);
+                    enable(0x8242 /* DEBUG_OUTPUT_SYNCHRONOUS */);
+                }
+            }
+#endif
             return true;
         } catch (const std::runtime_error &error) {
             hardwareError_ = error.what();

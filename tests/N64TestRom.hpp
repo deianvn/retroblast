@@ -3,7 +3,8 @@
 #include <vector>
 
 namespace retroblast::test {
-    inline std::vector<std::uint8_t> makeN64FramebufferRom() {
+namespace detail {
+    inline std::vector<std::uint8_t> makeN64FramebufferRom(bool rdpReadback) {
         std::vector<std::uint8_t> bytes(1024 * 1024, 0);
         const auto word = [&](unsigned offset, std::uint32_t value) {
             for (unsigned i = 0; i < 4; ++i)
@@ -45,9 +46,57 @@ namespace retroblast::test {
         setVi(0x28, 0x002501ff);
         setVi(0x30, 0x200);
         setVi(0x34, 0x400);
+        if (rdpReadback) {
+            // A one-cycle rectangle must reach RDRAM through GPU readback,
+            // unlike fill-cycle rectangles that the plugin also mirrors on the CPU.
+            const std::uint32_t commands[] {
+                0xff10013f, 0x00010000, 0xed000000, 0x005003c0,
+                0xef000000, 0x00000000, 0xfcffffff, 0xfffdf6fb,
+                0xfa000000, 0x00ff00ff,
+                0xf64fc3bc, 0x00000000, 0xe9000000, 0x00000000
+            };
+            emit(0x3c08a002);
+            unsigned offset {};
+            for (const auto value : commands) {
+                emit(0x3c090000 | (value >> 16));
+                emit(0x35290000 | (value & 0xffff));
+                emit(0xad090000 | offset);
+                offset += 4;
+            }
+            emit(0x3c08a410);
+            emit(0x34090001);
+            emit(0xad09000c);
+            emit(0x3c090002);
+            emit(0xad090000);
+            emit(0x35290038);
+            emit(0xad090004);
+            // Let VI establish the main-buffer geometry before the copy-producing submission.
+            emit(0x3c08a440);
+            for (unsigned frame = 0; frame < 2; ++frame) {
+                for (const auto branch : { 0x1540fffcu, 0x1140fffcu }) {
+                    emit(0x8d090010);
+                    emit(0x312903ff);
+                    emit(0x2d2a0064);
+                    emit(branch);
+                    emit(0);
+                }
+            }
+            emit(0x3c08a410);
+            emit(0x3c090002);
+            emit(0xad090000);
+            emit(0x35290038);
+            emit(0xad090004);
+        }
         emit(0x1000ffff);
         emit(0);
         bytes[0x3e] = 'E';
         return bytes;
+    }
+}
+    inline std::vector<std::uint8_t> makeN64FramebufferRom() {
+        return detail::makeN64FramebufferRom(false);
+    }
+    inline std::vector<std::uint8_t> makeN64RdpReadbackRom() {
+        return detail::makeN64FramebufferRom(true);
     }
 } // namespace retroblast::test

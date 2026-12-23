@@ -8,6 +8,7 @@
 #include "retroblast/adapters/NesAdapter.hpp"
 #include "retroblast/frontend/FocusGraph.hpp"
 #include "retroblast/frontend/ControllerDiagram.hpp"
+#include "retroblast/frontend/MenuListLayout.hpp"
 #include "retroblast/frontend/GameGenieKeyboard.hpp"
 #include "retroblast/frontend/TvFrontendApp.hpp"
 #include "retroblast/storage/AtomicFile.hpp"
@@ -389,7 +390,9 @@ void testKitfsBrowseAndLaunchRomEndToEnd() {
     RB_REQUIRE(app.initialize(opts, &err), "Init TvFrontendApp: " + err);
 
     // Console-only Home -> NES -> ROMs -> Browse for ROM file.
-    for (int i = 0; i < 3; ++i) app.dispatchUiEvent({ UiCommand::Select, 0, true });
+    for (int i = 0; i < 2; ++i) app.dispatchUiEvent({ UiCommand::Select, 0, true });
+        app.dispatchUiEvent({ UiCommand::Right, 0, true });
+        app.dispatchUiEvent({ UiCommand::Select, 0, true });
     RB_REQUIRE(settledScreen(app) == TvScreen::FileBrowser, "Entered KitFS FileBrowser through ROMs");
     RB_REQUIRE(app.browserController() != nullptr, "BrowserController available");
 
@@ -451,8 +454,9 @@ void testKitfsSetCoreRomsFolderAndRemoteAuthEndToEnd() {
         app.dispatchUiEvent({ UiCommand::Select, 0, true });
         RB_REQUIRE(settledScreen(app) == TvScreen::ConsoleGames, "Entered NES ConsoleGames");
 
-        // With 0 games: row 0 = Browse ROM File, row 1 = Set ROMs Folder (FCEUmm)
-        app.dispatchUiEvent({ UiCommand::Down, 0, true });
+        // With no games, Right still opens Actions; another Right selects the source folder.
+        app.dispatchUiEvent({ UiCommand::Right, 0, true });
+        app.dispatchUiEvent({ UiCommand::Right, 0, true });
         app.dispatchUiEvent({ UiCommand::Select, 0, true });
         RB_REQUIRE(settledScreen(app) == TvScreen::FileBrowser, "Entered KitFS folder picker for FCEUmm");
         RB_REQUIRE(
@@ -598,7 +602,9 @@ void testKitfsRegisterSmbServerDirectlyFromFileBrowser() {
         app.fileSystem().registerBackend("smb", mockSmb);
 
         // Console-only Home -> NES -> ROMs -> Browse for ROM file.
-        for (int i = 0; i < 3; ++i) app.dispatchUiEvent({ UiCommand::Select, 0, true });
+        for (int i = 0; i < 2; ++i) app.dispatchUiEvent({ UiCommand::Select, 0, true });
+        app.dispatchUiEvent({ UiCommand::Right, 0, true });
+        app.dispatchUiEvent({ UiCommand::Select, 0, true });
         RB_REQUIRE(settledScreen(app) == TvScreen::FileBrowser, "Entered FileBrowser through ROMs");
         RB_REQUIRE(app.browserController()->isAtSourcesRoot(), "FileBrowser starts at Sources root");
 
@@ -1042,7 +1048,7 @@ void testConsoleMenusPagingAndController() {
     std::filesystem::remove_all(root);
     const auto romDir = root / "roms";
     std::filesystem::create_directories(romDir);
-    for (int i = 0; i < 27; ++i) {
+    for (int i = 0; i < 128; ++i) {
         const auto bytes = makeSyntheticNesRom(static_cast<std::uint8_t>(i));
         RB_REQUIRE(writeFileAtomic(romDir / ("Game" + std::to_string(i) + ".nes"), bytes.data(), bytes.size()), "Write ROM");
     }
@@ -1053,6 +1059,7 @@ void testConsoleMenusPagingAndController() {
     TvFrontendApp app;
     std::string err;
     RB_REQUIRE(app.initialize(opts, &err), "Initialize menus: " + err);
+    kit2d::testing::resizeWindow(1280, 720);
     auto send = [&](UiCommand cmd) { app.dispatchUiEvent({cmd, 0, true}); };
     send(UiCommand::Right);
     send(UiCommand::Left);
@@ -1078,27 +1085,37 @@ void testConsoleMenusPagingAndController() {
     send(UiCommand::Select);
     RB_REQUIRE(settledScreen(app) == TvScreen::ConsoleGames, "ROMS opens full list");
     send(UiCommand::Right);
-    RB_REQUIRE(app.focusedGameIndex() == 7, "Right selects next page");
+    RB_REQUIRE(app.focusedGameIndex() == 0, "Right enters actions without paging games");
     send(UiCommand::Right);
-    RB_REQUIRE(app.focusedGameIndex() == 14, "Second Right selects third page");
+    RB_REQUIRE(app.focusedGameIndex() == 0, "Repeated Right moves through actions without changing the game");
     send(UiCommand::Left);
-    RB_REQUIRE(app.focusedGameIndex() == 7, "Left selects previous page");
     send(UiCommand::Left);
-    kit2d::testing::resizeWindow(1920, 1080);
+    RB_REQUIRE(app.focusedGameIndex() == 0, "Left returns to games without paging");
+    const int pageRows = MenuListLayout::forHeight(kit2d::Graphics().getOutputSize().y).visibleRows;
+    for (int i = 0; i < pageRows + 1; ++i) send(UiCommand::Down);
+    RB_REQUIRE(app.focusedGameIndex() == pageRows + 1, "Down scrolls naturally beyond the first visible page");
+    for (int i = 0; i < pageRows + 1; ++i) send(UiCommand::Up);
+    RB_REQUIRE(app.focusedGameIndex() == 0, "Up returns through the ROM list");
     app.renderSingleFrame();
+    // The panel contains exactly Browse and Change Source; a third Right wraps.
     send(UiCommand::Right);
-    RB_REQUIRE(app.focusedGameIndex() == 12, "1080p uses twelve larger rows instead of a fixed page limit");
-    kit2d::testing::resizeWindow(1280, 720);
+    send(UiCommand::Right);
+    send(UiCommand::Right);
+    send(UiCommand::Select);
+    RB_REQUIRE(settledScreen(app) == TvScreen::FileBrowser && app.browserController()->mode() == kitfs::ui::BrowserMode::BrowseFiles,
+        "Actions wraps after two items instead of opening Core Folders & Sources");
+    send(UiCommand::Menu); // Leave the browser and return to the actions panel.
+    send(UiCommand::Right); // Change Source Directory.
 
-    app.renderSingleFrame();
-    send(UiCommand::Menu);
+    send(UiCommand::Select);
     RB_REQUIRE(settledScreen(app) == TvScreen::FileBrowser && app.browserController()->mode() == kitfs::ui::BrowserMode::SelectDirectory,
-        "ROMs source directory shortcut opens picker");
+        "Right actions opens the source directory picker");
     send(UiCommand::Back);
     // Browser Back may navigate to its parent; return through the selected directory action instead.
     RB_REQUIRE(app.browserController()->openPath(romDir.string()), "Open source");
     send(UiCommand::Start);
     RB_REQUIRE(settledScreen(app) == TvScreen::ConsoleGames, "Source picker returns to ROMs");
+    send(UiCommand::Left);
     send(UiCommand::Back);
     send(UiCommand::Down); // Configure Controller follows ROMs; cheats are in-game only.
     const auto layout = retroblast::storage::StorageLayout::fromSingleRoot(opts.dataDirOverride);
@@ -2158,8 +2175,10 @@ void testUnifiedGameBoyMenu() {
         RB_REQUIRE(app.coreStorageConfig().coreRomsFolder(model.core)==config.coreRomsFolder(model.core), "Existing source folders are retained");
     }
     for (int i=0;i<3;++i) ui(UiCommand::Down);
+    RB_REQUIRE(app.focusedGameIndex() == 0, "Combined game list wraps through games without trailing source actions");
+    ui(UiCommand::Right);
     ui(UiCommand::Select);
-    RB_REQUIRE(settledScreen(app)==TvScreen::FileBrowser, "Three different models share the same ROM list before its Browse row");
+    RB_REQUIRE(settledScreen(app)==TvScreen::FileBrowser, "Browse is accessible from the combined game list Actions panel");
     const auto& filter=app.browserController()->fileFilter();
     RB_REQUIRE(filter.matches("game.gb") && filter.matches("game.GBC") && filter.matches("game.gba") &&
         filter.matches("game.zip") && !filter.matches("game.nes"), "Browser accepts every handheld format and excludes unrelated ROMs");
@@ -2440,10 +2459,12 @@ void testKeyboardSectionsAndPlayerSelection() {
     RB_REQUIRE(app.browserController()->requestOpenFile(kitfs::Uri::fromLocalPath(path)), "Open keyboard co-op ROM");
     waitForLoading(app);
     RB_REQUIRE(app.currentScreen() == TvScreen::AssignControllers, "Keyboard-only game launch reaches player selection");
-    app.dispatchUiEvent({UiCommand::Right, kKeyboardControllers[0], false}); // P1 -> unassigned.
+    ui(UiCommand::Select);
+    RB_REQUIRE(app.currentScreen() == TvScreen::AssignControllers, "Keyboard-only launch waits for manual P1 assignment");
     app.dispatchUiEvent({UiCommand::Left, kKeyboardControllers[1], false}); // Right half -> P1.
     app.dispatchUiEvent({UiCommand::Right, kKeyboardControllers[0], false}); // Left half -> P2.
     app.renderSingleFrame();
+    if (const auto* capture = std::getenv("RETROBLAST_CAPTURE_ASSIGNMENT_TWO")) kit2d::testing::saveFrame(capture);
     ui(UiCommand::Select);
     waitForLoading(app);
     RB_REQUIRE(app.currentScreen() == TvScreen::Playing, "Both keyboard controllers can start a game");
@@ -2568,7 +2589,61 @@ void testNamedArchiveMenusAndPaneFocus() {
     std::filesystem::remove_all(root);
 }
 
+void testFourDirectionalPlayerSelection() {
+    using namespace retroblast::input;
+    const auto root = std::filesystem::temp_directory_path() / "retroblast_four_direction_assignment";
+    std::filesystem::remove_all(root);
+    const auto rom = retroblast::test::makeN64FramebufferRom();
+    const auto path = root / "FourPlayers.z64";
+    RB_REQUIRE(writeFileAtomic(path, rom.data(), rom.size()), "Write four-player fixture");
+    LaunchOptions options; options.dataDirOverride = root / "data"; options.hidden = true; options.headlessFrames = 1;
+    TvFrontendApp app;
+    std::string error;
+    RB_REQUIRE(app.initialize(options, &error), "Initialize four-player assignment: " + error);
+    for (unsigned side = 0; side < 2; ++side) app.dispatchDeviceConnected(keyboardController(side));
+    for (unsigned i = 0; i < 2; ++i) {
+        DeviceIdentity pad;
+        pad.runtimeId = 901 + i; pad.kind = ControllerKind::Gamepad;
+        pad.baseName = "Gamepad"; pad.controllerTypeKey = "test_pad";
+        pad.individualDeviceKey = "assignment_pad_" + std::to_string(i);
+        app.deviceRegistry().registerDevice(pad);
+    }
+    app.openFileBrowser(ConsoleId::N64, "mupen64plus_next");
+    RB_REQUIRE(app.browserController()->requestOpenFile(kitfs::Uri::fromLocalPath(path)), "Open four-player ROM");
+    waitForLoading(app);
+    auto send = [&](UiCommand direction, DeviceRuntimeId id) { app.dispatchUiEvent({direction, id, false}); };
+    send(UiCommand::Select, 901);
+    RB_REQUIRE(app.currentScreen() == TvScreen::AssignControllers, "Multiple gamepads remain unassigned until chosen");
+    app.renderSingleFrame();
+    if (const auto* capture = std::getenv("RETROBLAST_CAPTURE_ASSIGNMENT_FOUR"))
+        kit2d::testing::saveFrame((std::string(capture) + "-unassigned.png").c_str());
+    send(UiCommand::Left, 901);
+    send(UiCommand::Right, 902);
+    send(UiCommand::Up, kKeyboardControllers[0]);
+    send(UiCommand::Down, kKeyboardControllers[0]); // Move inward, then back outward.
+    send(UiCommand::Up, kKeyboardControllers[0]);
+    send(UiCommand::Down, kKeyboardControllers[1]);
+    app.renderSingleFrame();
+    if (const auto* capture = std::getenv("RETROBLAST_CAPTURE_ASSIGNMENT_FOUR"))
+        kit2d::testing::saveFrame((std::string(capture) + "-assigned.png").c_str());
+    send(UiCommand::Select, 901);
+    waitForLoading(app);
+    RB_REQUIRE(app.currentScreen() == TvScreen::Playing, "Four devices can start after choosing their positions");
+    const auto games = app.libraryIndex().gamesForConsole(ConsoleId::N64);
+    RB_REQUIRE(games.size() == 1, "Four-player game indexed");
+    ProfileStore store(StorageLayout::fromSingleRoot(options.dataDirOverride));
+    const auto preferences = store.loadPortPreferences(ConsoleId::N64, games.front().identity.gameId);
+    RB_REQUIRE(preferences.size() == 4 && preferences[0].individualDeviceKey == "assignment_pad_0" &&
+        preferences[1].individualDeviceKey == "assignment_pad_1" &&
+        preferences[2].individualDeviceKey == keyboardController(0).individualDeviceKey &&
+        preferences[3].individualDeviceKey == keyboardController(1).individualDeviceKey,
+        "Left/right pads control P1/P2 and up/down keyboards control P3/P4");
+    app.shutdown();
+    std::filesystem::remove_all(root);
+}
+
 void runAll() {
+    testFourDirectionalPlayerSelection();
     testNamedArchiveMenusAndPaneFocus();
     testKeyboardGameplayAndCapture();
     testKeyboardSectionsAndPlayerSelection();

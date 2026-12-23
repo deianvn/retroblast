@@ -140,10 +140,10 @@ void testFourPlayerOccupiedSwapDisconnectAndReconnect() {
     RB_REQUIRE(assigner.moveLeft(p2.runtimeId) == AssignmentResult::SlotOccupied, "Occupied slot cannot be silently stolen");
     RB_REQUIRE(assigner.deviceForPort(0) == p1.runtimeId, "p1 remains Player 1");
 
-    // Self-assignment right claims P2, P3, P4.
+    // Each direction selects its matching player position.
     RB_REQUIRE(assigner.moveRight(p2.runtimeId) == AssignmentResult::Success, "p2 -> P2");
-    RB_REQUIRE(assigner.assignToPort(p3.runtimeId, 2) == AssignmentResult::Success, "p3 -> P3");
-    RB_REQUIRE(assigner.assignToPort(p4.runtimeId, 3) == AssignmentResult::Success, "p4 -> P4");
+    RB_REQUIRE(assigner.moveUp(p3.runtimeId) == AssignmentResult::Success, "p3 -> P3");
+    RB_REQUIRE(assigner.moveDown(p4.runtimeId) == AssignmentResult::Success, "p4 -> P4");
 
     // Explicit swap succeeds.
     RB_REQUIRE(assigner.assignToPort(p2.runtimeId, 0, true) == AssignmentResult::Success, "Explicit swap P2 <-> P1");
@@ -154,8 +154,7 @@ void testFourPlayerOccupiedSwapDisconnectAndReconnect() {
     PortAssigner nextLaunch;
     nextLaunch.configure(4, false, { p4, p3, p1, p2 });
     nextLaunch.prepopulatePreferences(prefs);
-    RB_REQUIRE(nextLaunch.deviceForPort(0) == p2.runtimeId, "Fast launch remembers device identity, not connection index");
-    RB_REQUIRE(nextLaunch.deviceForPort(1) == p1.runtimeId, "Fast launch restores P2 identity");
+    RB_REQUIRE(!nextLaunch.deviceForPort(0) && !nextLaunch.deviceForPort(1), "Multiple gamepads require manual assignment even with saved preferences");
 
     // Disconnect P1 (p2) -> requires pause & reconnect; reconnect with brand new runtime ID restores P1.
     RB_REQUIRE(assigner.onDeviceDisconnected(p2.runtimeId), "Assigned player disconnect reports true");
@@ -792,7 +791,8 @@ void testTwoKeyboardControllersAndMixedGamepads() {
     PortAssigner assigner;
     assigner.configure(2, false, devices.connectedDevices());
     assigner.prepopulatePreferences({});
-    RB_REQUIRE(assigner.deviceForPort(0) == left.runtimeId, "Keyboard alone can start as Player 1");
+    RB_REQUIRE(!assigner.canStartGame() && !assigner.deviceForPort(0), "Keyboards never auto-assign Player 1");
+    RB_REQUIRE(assigner.moveLeft(left.runtimeId) == AssignmentResult::Success, "Left keyboard manually joins Player 1");
     RB_REQUIRE(assigner.moveRight(right.runtimeId) == AssignmentResult::Success, "Other half can join Player 2");
     ProfileStoreMemory profiles;
     InputRouter router;
@@ -813,8 +813,9 @@ void testTwoKeyboardControllersAndMixedGamepads() {
     const auto preferences = assigner.exportPreferences();
     assigner.configure(2, false, devices.connectedDevices());
     assigner.prepopulatePreferences(preferences);
-    RB_REQUIRE(assigner.deviceForPort(0) == right.runtimeId && assigner.deviceForPort(1) == left.runtimeId,
-        "Keyboard player preferences restore independently");
+    RB_REQUIRE(!assigner.deviceForPort(0) && !assigner.deviceForPort(1), "Saved keyboard preferences never assign either player");
+    assigner.moveLeft(right.runtimeId);
+    assigner.moveRight(left.runtimeId);
     key(26, false); key(19, false);
     router.updateFrame(devices, assigner, profiles);
     RB_REQUIRE(router.portBitmask(0) == 0 && router.portBitmask(1) == 0, "Key release clears both keyboard snapshots");
@@ -851,7 +852,48 @@ void testTwoKeyboardControllersAndMixedGamepads() {
         !PhysicalControl::fromKey("key_scan_0"), "Invalid saved scancodes are rejected");
 }
 
+void testDirectionalAssignmentAndSingleGamepadPolicy() {
+    const auto left = keyboardController(0), right = keyboardController(1);
+    const auto pad = makeDualShock4(501, "sole_pad");
+    const auto second = makeDualShock4(502, "second_pad");
+    PortAssigner assigner;
+    assigner.configure(4, false, {left, right, pad});
+    assigner.prepopulatePreferences({{3, left.individualDeviceKey, left.controllerTypeKey},
+                                    {2, pad.individualDeviceKey, pad.controllerTypeKey}});
+    RB_REQUIRE(assigner.deviceForPort(0) == pad.runtimeId && !assigner.portForDevice(left.runtimeId) &&
+               !assigner.portForDevice(right.runtimeId), "Only a sole gamepad auto-assigns, always to P1");
+    assigner.configure(4, false, {pad, second, left, right});
+    assigner.prepopulatePreferences({});
+    RB_REQUIRE(!assigner.canStartGame(), "Two pads do not auto-select a player");
+    assigner.moveUp(left.runtimeId);
+    RB_REQUIRE(assigner.deviceForPort(2) == left.runtimeId, "Keyboard can manually choose P3 with Up");
+    RB_REQUIRE(assigner.moveUp(right.runtimeId) == AssignmentResult::SlotOccupied, "Occupied P3 is protected");
+    assigner.moveDown(left.runtimeId);
+    RB_REQUIRE(!assigner.portForDevice(left.runtimeId), "Down from P3 returns to the centre");
+    assigner.moveDown(left.runtimeId);
+    RB_REQUIRE(assigner.deviceForPort(3) == left.runtimeId, "Down from the centre chooses P4");
+    assigner.onDeviceDisconnected(left.runtimeId);
+    assigner.onDeviceConnected(left);
+    RB_REQUIRE(!assigner.portForDevice(left.runtimeId), "Keyboard reconnect never auto-assigns");
+    assigner.moveDown(left.runtimeId);
+    RB_REQUIRE(assigner.deviceForPort(3) == left.runtimeId && !assigner.hasAnyReconnectPending(),
+               "Keyboard explicitly reclaims its disconnected slot");
+    assigner.configure(2, false, {left, right});
+    assigner.prepopulatePreferences({});
+    RB_REQUIRE(assigner.moveUp(left.runtimeId) == AssignmentResult::InvalidPort &&
+               assigner.moveDown(left.runtimeId) == AssignmentResult::InvalidPort,
+               "Two-player games do not offer P3 or P4");
+    assigner.configure(1, false, {left});
+    assigner.prepopulatePreferences({});
+    RB_REQUIRE(!assigner.canStartGame(), "Single-player games still require manual keyboard assignment");
+    assigner.moveLeft(left.runtimeId);
+    RB_REQUIRE(assigner.canStartGame(), "Left manually joins a single-player game");
+    assigner.moveRight(left.runtimeId);
+    RB_REQUIRE(!assigner.canStartGame(), "Right returns the single-player keyboard to the centre");
+}
+
 void runAll() {
+    testDirectionalAssignmentAndSingleGamepadPolicy();
     testTwoKeyboardControllersAndMixedGamepads();
     testNavigationNeutralReleaseForRawReceiverAliases();
     testReservedMenuButtonsAndCombinations();

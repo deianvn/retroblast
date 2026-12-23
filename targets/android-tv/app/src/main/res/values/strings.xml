@@ -1,4 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">RetroBlast TV</string>
+    <string name="rom_storage_title">ROM folder access</string>
+    <string name="rom_storage_explanation">Allow RetroBlast to list and read ROMs and ZIP archives in your TV storage. On Android 11 and newer, enable Allow access to manage all files on the next screen. Network sources and app-owned folders work without this permission.</string>
+    <string name="rom_storage_settings">Open settings</string>
+    <string name="rom_storage_allow">Allow</string>
+    <string name="rom_storage_not_now">Not now</string>
+    <string name="rom_storage_granted">Storage access enabled. Reopen your ROM folder, or restart RetroBlast to refresh saved ROM lists.</string>
+    <string name="rom_storage_denied">Shared ROM storage access is not enabled. Network sources and app-owned folders are still available.</string>
+    <string name="rom_storage_settings_unavailable">This TV cannot open all-files access settings. Check Android Settings for RetroBlast file access. Shared ROM storage remains restricted.</string>
 </resources>

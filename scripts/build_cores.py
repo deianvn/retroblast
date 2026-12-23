@@ -25,6 +25,8 @@ def main():
     parser.add_argument('--output-dir', type=Path, required=True)
     parser.add_argument('--platform', choices=['native', 'android', 'tvos'], default='native')
     parser.add_argument('--ndk', type=Path)
+    parser.add_argument('--abi', choices=['arm64-v8a', 'armeabi-v7a'], default='arm64-v8a',
+                        help='Android ABI (default: arm64-v8a); use separate build/output directories per ABI')
     parser.add_argument('--api', default='26')
     parser.add_argument('--jobs', default='4')
     parser.add_argument('--only', nargs='*')
@@ -34,18 +36,19 @@ def main():
     android = args.platform == 'android'
     tvos = args.platform == 'tvos'
     mac = platform.system() == 'Darwin' and not android and not tvos
-    arch = 'arm64' if android or tvos else platform.machine()
+    arch = ('arm64' if args.abi == 'arm64-v8a' else 'arm') if android else 'arm64' if tvos else platform.machine()
     ext = '.dylib' if mac or tvos else '.so'
     cmake_flags = ['-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_POLICY_VERSION_MINIMUM=3.10']
     if android:
         if not args.ndk:
-            parser.error('--ndk is required for Android (arm64-v8a)')
+            parser.error('--ndk is required for Android')
         host = 'darwin-x86_64' if platform.system() == 'Darwin' else 'linux-x86_64'
         toolbin = args.ndk / 'toolchains/llvm/prebuilt' / host / 'bin'
-        cc = str(toolbin / f'aarch64-linux-android{args.api}-clang')
-        cxx = str(toolbin / f'aarch64-linux-android{args.api}-clang++')
+        triple = 'aarch64-linux-android' if args.abi == 'arm64-v8a' else 'armv7a-linux-androideabi'
+        cc = str(toolbin / f'{triple}{args.api}-clang')
+        cxx = str(toolbin / f'{triple}{args.api}-clang++')
         cmake_flags += [f'-DCMAKE_TOOLCHAIN_FILE={args.ndk}/build/cmake/android.toolchain.cmake',
-                        '-DANDROID_ABI=arm64-v8a', f'-DANDROID_PLATFORM=android-{args.api}',
+                        f'-DANDROID_ABI={args.abi}', f'-DANDROID_PLATFORM=android-{args.api}',
                         '-DANDROID_STL=c++_shared']
     elif tvos:
         sdk = subprocess.check_output(['xcrun', '--sdk', 'appletvos', '--show-sdk-path'], text=True).strip()
@@ -75,7 +78,8 @@ def main():
             continue
         # A separate source tree per target prevents make reusing host objects
         # for Android (these upstream makefiles build in their source trees).
-        source = ROOT / '.deps/cores' / (('android-' if android else 'tvos-' if tvos else '') + name)
+        prefix = ('android-' if args.abi == 'arm64-v8a' else 'android-armv7-') if android else 'tvos-' if tvos else ''
+        source = ROOT / '.deps/cores' / (prefix + name)
         if name == 'ares_md':  # CMake builds entirely out of tree.
             source = ROOT / '.deps/cores' / name
         if not (source / '.git').exists():
@@ -110,7 +114,7 @@ def main():
             print(f'{name}: pinned build is current', flush=True)
             continue
         make = ['make', f'-j{args.jobs}', f'CC={cc}', f'CXX={cxx}']
-        common = [f'platform={"osx" if mac else "unix"}', f'ARCH={arch}', f'arch={"arm" if arch in ("arm64", "aarch64") else "intel"}']
+        common = [f'platform={"osx" if mac else "unix"}', f'ARCH={arch}', f'arch={"arm" if arch in ("arm", "arm64", "aarch64") else "intel"}']
         if mac:
             common += [f'ARCHFLAGS=-arch {arch}']
         if tvos:
@@ -123,8 +127,9 @@ def main():
                      'EGL=0', 'EGL_LIB=', 'WITH_DYNAREC=' if mac or tvos else
                      f'WITH_DYNAREC={"aarch64" if arch in ("arm64", "aarch64") else arch}']
             if android:
-                # The Unix recipe uses the NDK compilers, not its obsolete ARMv7 toolchain.
-                flags += ['GLES3=1', 'GL_LIB=-lGLESv3', 'CPUFLAGS=-DANDROID',
+                # The Unix recipe uses current NDK compilers for either ARM ABI.
+                cpu_flags = '-DANDROID' + (' -DARM -marm -mfpu=neon' if arch == 'arm' else '')
+                flags += ['GLES3=1', 'GL_LIB=-lGLESv3', f'CPUFLAGS={cpu_flags}',
                           'LDFLAGS=-shared -Wl,--version-script=./libretro/link.T -Wl,--no-undefined -pthread -ldl -lm -lz -llog -lEGL -Wl,-z,max-page-size=16384']
             elif not mac and not tvos:
                 flags += ['GLES3=1', 'GL_LIB=-lGLESv2 -lEGL']
@@ -197,7 +202,11 @@ def main():
             run([*make, *common, *flags], source)
             binary = source / (core['library'] + ext)
         destination = args.output_dir / (('lib' if android else '') + core['library'] + ext)
-        shutil.copy2(binary, destination)
+        # Replace the inode rather than overwriting a dylib mapped by a running
+        # emulator. macOS caches code-signature pages for that inode.
+        staged = destination.with_name(destination.name + '.staged')
+        shutil.copy2(binary, staged)
+        os.replace(staged, destination)
         if tvos:
             import plistlib
             framework = args.output_dir / (core['library'] + '.framework')

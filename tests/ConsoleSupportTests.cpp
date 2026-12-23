@@ -439,6 +439,9 @@ void testBundledCoresInitialize() {
                 RB_REQUIRE((ram[1] & 0x30) == 0x20 && (ram[2] & 0x30) == 0x10,
                            "Active-low Genesis B and C reach distinct controller ports");
                 RB_REQUIRE(!host.videoBuffer().snapshot().rgbaPixels.empty(), "Genesis produces video");
+                const auto picture = host.videoBuffer().snapshot();
+                RB_REQUIRE(picture.width == 1280 && picture.height == 224,
+                           "Genesis presents the active picture without overscan palette artifacts");
                 RB_REQUIRE(host.audioBuffer().availableFrames() > 0, "Genesis mixes FM and PSG");
             }
             if (console == adapters::ConsoleId::N64) {
@@ -459,12 +462,18 @@ void testBundledCoresInitialize() {
                 RB_REQUIRE(battery.size() == 0x48800, "Next exposes the compatible cartridge/controller-pak save prefix");
                 battery.front() = 0xa5;
                 RB_REQUIRE(host.writeSaveRam(battery) && host.readSaveRam() == battery, "N64 battery save round-trip");
+                const auto beforeStart = host.emulatedFrameCount();
+                const auto startTime = std::chrono::steady_clock::now();
+                const auto targetFps = host.timingInfo().fps;
                 RB_REQUIRE(host.start(), "Start N64 on the actual gameplay thread");
                 const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
                 while (host.emulatedFrameCount() < 6 && std::chrono::steady_clock::now() < deadline)
                     std::this_thread::sleep_for(std::chrono::milliseconds(5));
                 host.pause();
                 RB_REQUIRE(host.emulatedFrameCount() >= 6 && !host.isShutdownRequested(), "GPU context migrates to gameplay");
+                const auto elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - startTime).count();
+                RB_REQUIRE(host.emulatedFrameCount() - beforeStart <= elapsed * targetFps + 2,
+                           "N64 coroutine preserves the host frame limiter on the gameplay thread");
                 host.setCoreOption("mupen64plus-43screensize", "960x720");
                 host.unloadRom();
                 RB_REQUIRE(host.loadRom(loadPath, rom, &error), "Reload N64 at its selected resolution: " + error);
@@ -473,6 +482,18 @@ void testBundledCoresInitialize() {
                 RB_REQUIRE(resized.width == 960 && resized.height == 720 && !host.isShutdownRequested(),
                            "Restart applies the core resolution to its new offscreen framebuffer");
                 RB_REQUIRE(host.reset() && host.stepSingleFrame() && !host.isShutdownRequested(), "Paused GPU reset/frame advance");
+                host.unloadRom();
+                RB_REQUIRE(host.loadRom(loadPath, test::makeN64RdpReadbackRom(), &error),
+                           "Load original GPU-to-RDRAM readback fixture: " + error);
+                for (int i = 0; i < 8; ++i)
+                    RB_REQUIRE(host.stepSingleFrame() && !host.isShutdownRequested(),
+                               "One-cycle RDP drawing and framebuffer readback do not produce GL errors");
+                const auto readback = host.videoBuffer().snapshot();
+                bool green = false;
+                for (std::size_t i = 0; i + 3 < readback.rgbaPixels.size(); i += 4)
+                    green |= readback.rgbaPixels[i] < 60 && readback.rgbaPixels[i+1] > 180 &&
+                        readback.rgbaPixels[i+2] < 60;
+                RB_REQUIRE(green, "GPU-only primitive rectangle survives framebuffer-to-RDRAM copying");
                 host.unloadRom();
                 host.setCoreOption("mupen64plus-rdp-plugin", "angrylion");
                 host.setCoreOption("mupen64plus-rsp-plugin", "cxd4");

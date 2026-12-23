@@ -21,8 +21,9 @@ void PortAssigner::configure(
     }
 }
 
-void PortAssigner::prepopulatePreferences(const std::vector<SavedPortPreference>& preferences) {
-    // Clear current assignments first.
+void PortAssigner::prepopulatePreferences(const std::vector<SavedPortPreference>&) {
+    // Every launch starts with explicit choices. Legacy saved assignments must
+    // never select a keyboard or guess between multiple connected gamepads.
     for (auto& port : ports_) {
         port.assignedDeviceId.reset();
         port.awaitingReconnect = false;
@@ -30,66 +31,13 @@ void PortAssigner::prepopulatePreferences(const std::vector<SavedPortPreference>
         port.expectedControllerTypeKey.clear();
         port.expectedDisplayName.clear();
     }
-
-    auto isEligible = [this](const DeviceIdentity& dev) {
-        if (dev.kind == ControllerKind::TvRemote && !allowTvRemoteGameplay_) {
-            return false;
-        }
-        return !portForDevice(dev.runtimeId).has_value();
-    };
-
-    // First pass: exact individual device identity match (ignores transient connection order).
-    for (const auto& pref : preferences) {
-        if (pref.portIndex < 0 || pref.portIndex >= static_cast<int>(ports_.size())) {
-            continue;
-        }
-        if (ports_[static_cast<std::size_t>(pref.portIndex)].assignedDeviceId.has_value()) {
-            continue;
-        }
-        if (pref.individualDeviceKey.empty()) {
-            continue;
-        }
-        for (const auto& dev : connectedDevices_) {
-            if (isEligible(dev) && dev.individualDeviceKey == pref.individualDeviceKey) {
-                ports_[static_cast<std::size_t>(pref.portIndex)].assignedDeviceId = dev.runtimeId;
-                break;
-            }
-        }
+    const DeviceIdentity* onlyGamepad = nullptr;
+    for (const auto& device : connectedDevices_) {
+        if (device.kind != ControllerKind::Gamepad) continue;
+        if (onlyGamepad) return;
+        onlyGamepad = &device;
     }
-
-    // Second pass: controller type match if the exact individual device isn't connected.
-    for (const auto& pref : preferences) {
-        if (pref.portIndex < 0 || pref.portIndex >= static_cast<int>(ports_.size())) {
-            continue;
-        }
-        if (ports_[static_cast<std::size_t>(pref.portIndex)].assignedDeviceId.has_value()) {
-            continue;
-        }
-        if (pref.controllerTypeKey.empty()) {
-            continue;
-        }
-        for (const auto& dev : connectedDevices_) {
-            if (isEligible(dev) && dev.controllerTypeKey == pref.controllerTypeKey) {
-                ports_[static_cast<std::size_t>(pref.portIndex)].assignedDeviceId = dev.runtimeId;
-                break;
-            }
-        }
-    }
-
-    // If Player 1 is still unassigned and there is at least one eligible device,
-    // prepopulate Player 1 for fast launch; all other devices stay Unassigned unless saved.
-    if (!ports_.empty() && !ports_[0].assignedDeviceId.has_value()) {
-        // Keep physical gamepads preferred when a keyboard is also available.
-        for (const auto kind : {ControllerKind::Gamepad, ControllerKind::Keyboard, ControllerKind::TvRemote}) {
-            for (const auto& dev : connectedDevices_) {
-                if (dev.kind == kind && isEligible(dev)) {
-                    ports_[0].assignedDeviceId = dev.runtimeId;
-                    break;
-                }
-            }
-            if (ports_[0].assignedDeviceId) break;
-        }
-    }
+    if (onlyGamepad && !ports_.empty()) ports_[0].assignedDeviceId = onlyGamepad->runtimeId;
 }
 
 std::vector<SavedPortPreference> PortAssigner::exportPreferences() const {
@@ -107,50 +55,19 @@ std::vector<SavedPortPreference> PortAssigner::exportPreferences() const {
     return prefs;
 }
 
-AssignmentResult PortAssigner::moveLeft(DeviceRuntimeId deviceId) {
-    const auto* dev = findDevice(deviceId);
-    if (!dev) {
-        return AssignmentResult::DeviceNotFound;
-    }
-    const auto currentPort = portForDevice(deviceId);
-    if (!currentPort.has_value()) {
-        // From Unassigned, moving left claims Player 1 (port 0).
-        return assignToPort(deviceId, 0, false);
-    }
-    if (*currentPort == 0) {
-        // Already in leftmost slot (Player 1).
-        return AssignmentResult::Success;
-    }
-    if (*currentPort == 1) {
-        // From Player 2, moving left returns to Unassigned.
-        return assignToPort(deviceId, std::nullopt, false);
-    }
-    // From Player 3/4, move left to Player 2/3.
-    return assignToPort(deviceId, *currentPort - 1, false);
+AssignmentResult PortAssigner::moveDirection(DeviceRuntimeId deviceId, int targetPort, int oppositePort) {
+    if (!findDevice(deviceId)) return AssignmentResult::DeviceNotFound;
+    // Moving inward returns to the centre. Any outward direction chooses its
+    // player directly; repeated presses toward that player leave it in place.
+    if (portForDevice(deviceId) == oppositePort) return assignToPort(deviceId, std::nullopt);
+    if (targetPort >= maxPorts_) return AssignmentResult::InvalidPort;
+    return assignToPort(deviceId, targetPort);
 }
 
-AssignmentResult PortAssigner::moveRight(DeviceRuntimeId deviceId) {
-    const auto* dev = findDevice(deviceId);
-    if (!dev) {
-        return AssignmentResult::DeviceNotFound;
-    }
-    const auto currentPort = portForDevice(deviceId);
-    if (!currentPort.has_value()) {
-        // From Unassigned, moving right claims Player 2 (port 1) when multiplayer is supported.
-        if (maxPorts_ < 2) {
-            return AssignmentResult::InvalidPort;
-        }
-        return assignToPort(deviceId, 1, false);
-    }
-    if (*currentPort == 0) {
-        // From Player 1, moving right returns to Unassigned.
-        return assignToPort(deviceId, std::nullopt, false);
-    }
-    if (*currentPort + 1 < static_cast<int>(maxPorts_)) {
-        return assignToPort(deviceId, *currentPort + 1, false);
-    }
-    return AssignmentResult::Success;
-}
+AssignmentResult PortAssigner::moveLeft(DeviceRuntimeId deviceId) { return moveDirection(deviceId, 0, 1); }
+AssignmentResult PortAssigner::moveRight(DeviceRuntimeId deviceId) { return moveDirection(deviceId, 1, 0); }
+AssignmentResult PortAssigner::moveUp(DeviceRuntimeId deviceId) { return moveDirection(deviceId, 2, 3); }
+AssignmentResult PortAssigner::moveDown(DeviceRuntimeId deviceId) { return moveDirection(deviceId, 3, 2); }
 
 AssignmentResult PortAssigner::assignToPort(
     DeviceRuntimeId deviceId,
@@ -214,6 +131,8 @@ void PortAssigner::onDeviceConnected(const DeviceIdentity& identity) {
     if (!findDevice(identity.runtimeId)) {
         connectedDevices_.push_back(identity);
     }
+
+    if (identity.kind == ControllerKind::Keyboard) return;
 
     // Reconnect into any awaiting slot whose device identity matches (regardless of reconnect order).
     for (auto& port : ports_) {

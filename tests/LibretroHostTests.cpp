@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
+#include <future>
 #include <thread>
 #include <vector>
 
@@ -242,7 +243,59 @@ void testRealFceummCoreIntegration() {
 #endif
 }
 
+void testTimingReadDuringBlockedCoreFrame() {
+    MockNesCore::resetState();
+    auto registry = CoreRegistry::createDefaultPhase0();
+    LibretroHost host;
+    std::string error;
+    RB_REQUIRE(host.loadCore(MockNesCore::create(), *registry.findAdapter(ConsoleId::Nes),
+        *registry.defaultCoreForConsole(ConsoleId::Nes), {}, &error), "Load blocking core");
+    RB_REQUIRE(host.loadRom("blocked.nes", makeBootableSyntheticNesRom(), &error), "Load blocked frame ROM");
+    std::promise<void> entered, release;
+    auto enteredFuture = entered.get_future();
+    auto released = release.get_future().share();
+    host.setInputCallbacks({[&] { entered.set_value(); released.wait(); }, {}});
+    auto frame = std::async(std::launch::async, [&] { return host.stepSingleFrame(); });
+    enteredFuture.wait();
+    auto timing = std::async(std::launch::async, [&] { return host.timingInfo(); });
+    const bool ready = timing.wait_for(std::chrono::milliseconds(100)) == std::future_status::ready;
+    // Always release the core before asserting so failures cannot hang teardown.
+    release.set_value();
+    RB_REQUIRE(frame.get(), "Blocked core frame completes after release");
+    RB_REQUIRE(timing.get().baseWidth == 256, "UI receives the published geometry");
+    RB_REQUIRE(ready, "UI timing reads complete while retro_run still holds the core mutex");
+}
+
+void testCoreShutdownIsDiagnosed() {
+    MockNesCore::resetState();
+    auto registry = CoreRegistry::createDefaultPhase0();
+    auto backend = MockNesCore::create();
+    auto api = backend->api();
+    static retro_environment_t environment;
+    static void (*setEnvironment)(retro_environment_t);
+    setEnvironment = api.retro_set_environment;
+    environment = nullptr;
+    api.retro_set_environment = [](retro_environment_t callback) {
+        environment = callback;
+        setEnvironment(callback);
+    };
+    LibretroHost host;
+    std::vector<std::pair<int, std::string>> messages;
+    host.setLogCallback([&](int level, const std::string& message) { messages.emplace_back(level, message); });
+    std::string error;
+    RB_REQUIRE(host.loadCore(std::make_unique<StaticCoreBackend>(api, "Shutdown diagnostic"),
+        *registry.findAdapter(ConsoleId::Nes), *registry.defaultCoreForConsole(ConsoleId::Nes), {}, &error),
+        "Load shutdown diagnostic core: " + error);
+    RB_REQUIRE(environment && environment(RETRO_ENVIRONMENT_SHUTDOWN, nullptr),
+        "Core can request emulation shutdown");
+    RB_REQUIRE(host.isShutdownRequested() && messages.size() == 1 &&
+        messages.front().first == RETRO_LOG_WARN && messages.front().second.find("shutdown") != std::string::npos,
+        "Core shutdown records its origin through the configured diagnostic sink");
+}
+
 void runAll() {
+    testCoreShutdownIsDiagnosed();
+    testTimingReadDuringBlockedCoreFrame();
     testMockCoreLifecycleCheatsSavesAndThreading();
     testRealFceummCoreIntegration();
 }

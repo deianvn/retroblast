@@ -407,6 +407,8 @@ private:
     int consoleListIndex_ { 0 };
     int gameListIndex_ { 0 };
     int gameListScroll_ { 0 };
+    bool gameActionsFocused_ { false };
+    int gameActionIndex_ { 0 };
     int coreSettingsIndex_ { 0 };
     int coreSettingsScroll_ { 0 };
     AddSourceModalState addSourceModal_ {};
