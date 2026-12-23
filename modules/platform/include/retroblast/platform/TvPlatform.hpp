@@ -64,6 +64,11 @@ public:
 
     TvPlatform(const TvPlatform&) = delete;
     TvPlatform& operator=(const TvPlatform&) = delete;
+    static bool isVirtualController(const kit2d::ControllerInfo& info);
+    void setHideVirtualControllers(bool hide);
+    void setRemoteNavigationEnabled(bool enabled) noexcept { remoteNavigationEnabled_ = enabled; }
+    void handleRemoteKey(std::uint8_t key, bool pressed, PlatformFrameEvents& events);
+    const input::DeviceLiveState& remoteNavigationState() const noexcept { return remoteNavigationState_; }
 
     bool initialize(
         const TvPlatformConfig& config,
@@ -93,6 +98,10 @@ public:
     kit2d::Graphics& graphics() noexcept { return graphics_; }
 
 private:
+    void connectController(const kit2d::ControllerInfo& info, input::DeviceRegistry& registry, PlatformFrameEvents& events);
+    void synchronizeControllerVisibility(input::DeviceRegistry& registry, PlatformFrameEvents& events);
+    void pollRemoteKeys(PlatformFrameEvents& events);
+    UiCommand remoteNavigationCommand(std::uint8_t key) const;
     UiCommand navigationCommand(input::DeviceRuntimeId device, input::PhysicalButton button, UiCommand fallback) const;
     NavigationResolver navigationResolver_;
     NavigationControlResolver navigationControlResolver_;
@@ -125,6 +134,12 @@ private:
 
     std::unordered_map<input::DeviceRuntimeId, std::array<bool, 12>> axisHighState_;
     std::unordered_map<input::DeviceRuntimeId, std::array<bool, 4>> lastHatState_;
+    std::unordered_map<input::DeviceRuntimeId, std::array<bool, 4>> navigationOnlyDevices_;
+    bool hideVirtualControllers_ { true };
+    bool controllerVisibilityChanged_ { false };
+    bool remoteNavigationEnabled_ { false };
+    std::optional<bool> sentRemoteNavigationEnabled_;
+    input::DeviceLiveState remoteNavigationState_;
     std::uint64_t nextKeyboardCheck_ { 0 };
 };
 

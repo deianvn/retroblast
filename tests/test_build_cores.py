@@ -16,12 +16,29 @@ class BuildStarted(Exception):
 
 
 class AndroidCoreBuildTests(unittest.TestCase):
+    def test_private_core_requires_android_opt_in(self):
+        manifest = [
+            {'id': 'ares_md'},
+            {'id': 'clownmdemu', 'platforms': ['android'], 'private_prototype': True},
+        ]
+        for target in ('native', 'android', 'tvos'):
+            self.assertEqual([core['id'] for core in build_cores.select_cores(manifest, target)], ['ares_md'])
+        self.assertEqual([core['id'] for core in build_cores.select_cores(manifest, 'android', True)],
+                         ['ares_md', 'clownmdemu'])
+        with self.assertRaises(ValueError):
+            build_cores.select_cores(manifest, 'tvos', True)
+
     def build_command(self, abi, core):
         manifest = [{
             'id': core, 'repository': 'https://example.invalid/core.git',
             'revision': 'pinned', 'library': core + '_libretro', 'license': 'MIT',
+        }, {
+            'id': 'clownmdemu', 'library': 'clownmdemu_libretro',
+            'license': 'AGPL-3.0-or-later', 'platforms': ['android'], 'private_prototype': True,
         }]
         commands = []
+        self.removed_paths = []
+        self.removed_notices = []
 
         def run(command, cwd):
             commands.append((list(map(str, command)), cwd))
@@ -37,11 +54,13 @@ class AndroidCoreBuildTests(unittest.TestCase):
                 '--ndk', '/android/ndk', '--build-dir', 'build/test-cores/' + abi,
                 '--output-dir', 'build/test-libs/' + abi,
             ]))
-            for operation in ('mkdir', 'unlink'):
+            for operation in ('mkdir',):
                 stack.enter_context(patch.object(Path, operation))
+            stack.enter_context(patch.object(Path, 'unlink', lambda path, **kwargs: self.removed_paths.append(path)))
             stack.enter_context(patch.object(Path, 'exists', return_value=True))
             stack.enter_context(patch.object(Path, 'read_text', read_text))
-            stack.enter_context(patch.object(build_cores.shutil, 'rmtree'))
+            stack.enter_context(patch.object(build_cores.shutil, 'rmtree',
+                                            lambda path, **kwargs: self.removed_notices.append(path)))
             stack.enter_context(patch.object(build_cores.subprocess, 'run',
                                             return_value=type('Result', (), {
                                                 'returncode': 0, 'stdout': 'pinned',
@@ -50,6 +69,11 @@ class AndroidCoreBuildTests(unittest.TestCase):
             with self.assertRaises(BuildStarted):
                 build_cores.main()
         return commands[-1]
+
+    def test_ordinary_build_removes_staged_private_core(self):
+        self.build_command('armeabi-v7a', 'mgba')
+        self.assertTrue(any(path.name == 'libclownmdemu_libretro.so' for path in self.removed_paths))
+        self.assertTrue(any(path.name == 'clownmdemu' for path in self.removed_notices))
 
     def test_make_uses_matching_compiler_and_separate_source_cache(self):
         for abi, triple, arch, source in (

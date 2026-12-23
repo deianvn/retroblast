@@ -132,6 +132,35 @@ void testMockCoreLifecycleCheatsSavesAndThreading() {
         "Core cleanly unloaded and deinitialized");
 }
 
+void testClownGenesisControllerMapping() {
+    MockNesCore::resetState();
+    const auto registry = CoreRegistry::createDefaultPhase0(true);
+    LibretroHost host;
+    unsigned pressed = RETRO_DEVICE_ID_JOYPAD_B;
+    host.setInputCallbacks({[] {}, [&](unsigned port, unsigned, unsigned, unsigned id) -> std::int16_t {
+        return port == 0 && id == pressed;
+    }});
+    std::string error;
+    RB_REQUIRE(host.loadCore(MockNesCore::create(), *registry.findAdapter(ConsoleId::Genesis),
+        *registry.findCore("clownmdemu"), {}, &error), "Load mock core with ClownMDEmu input layout: " + error);
+    RB_REQUIRE(host.loadRom("input.nes", makeBootableSyntheticNesRom(), &error), "Load controller fixture");
+    const std::pair<unsigned, unsigned> buttons[] {
+        {RETRO_DEVICE_ID_JOYPAD_B, RETRO_DEVICE_ID_JOYPAD_Y},
+        {RETRO_DEVICE_ID_JOYPAD_A, RETRO_DEVICE_ID_JOYPAD_B},
+        {RETRO_DEVICE_ID_JOYPAD_R, RETRO_DEVICE_ID_JOYPAD_A},
+        {RETRO_DEVICE_ID_JOYPAD_Y, RETRO_DEVICE_ID_JOYPAD_L},
+        {RETRO_DEVICE_ID_JOYPAD_X, RETRO_DEVICE_ID_JOYPAD_X},
+        {RETRO_DEVICE_ID_JOYPAD_L, RETRO_DEVICE_ID_JOYPAD_R},
+        {RETRO_DEVICE_ID_JOYPAD_START, RETRO_DEVICE_ID_JOYPAD_START},
+    };
+    for (const auto& [canonical, core] : buttons) {
+        pressed = canonical;
+        RB_REQUIRE(host.stepSingleFrame() &&
+            MockNesCore::state().lastPortMask[0] == (1u << core) &&
+            MockNesCore::state().lastPortMask[1] == 0, "Persisted Genesis bindings reach the correct button and player");
+    }
+}
+
 void testRealFceummCoreIntegration() {
 #if defined(RETROBLAST_TEST_FCEUMM_PATH)
     const std::filesystem::path corePath { RETROBLAST_TEST_FCEUMM_PATH };
@@ -297,6 +326,7 @@ void runAll() {
     testCoreShutdownIsDiagnosed();
     testTimingReadDuringBlockedCoreFrame();
     testMockCoreLifecycleCheatsSavesAndThreading();
+    testClownGenesisControllerMapping();
     testRealFceummCoreIntegration();
 }
 

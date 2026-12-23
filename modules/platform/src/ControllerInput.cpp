@@ -1,4 +1,5 @@
 #include "retroblast/platform/TvPlatform.hpp"
+#include "retroblast/input/RemoteController.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -94,6 +95,48 @@ UiCommand axisDirection(input::PhysicalAxis axis, bool positive) {
 
 } // namespace
 
+bool TvPlatform::isVirtualController(const kit2d::ControllerInfo& info) {
+    std::string name = info.name;
+    std::transform(name.begin(), name.end(), name.begin(),
+        [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+    return name.find("virtual") != std::string::npos;
+}
+
+void TvPlatform::setHideVirtualControllers(bool hide) {
+    if (hideVirtualControllers_ == hide) return;
+    hideVirtualControllers_ = hide;
+    controllerVisibilityChanged_ = true;
+}
+
+void TvPlatform::synchronizeControllerVisibility(input::DeviceRegistry& registry, PlatformFrameEvents& events) {
+    if (!controllerVisibilityChanged_) return;
+    controllerVisibilityChanged_ = false;
+    for (const auto& info : window_->controllers()) {
+        if (!isVirtualController(info)) continue;
+        if (hideVirtualControllers_) {
+            if (registry.isConnected(info.id)) {
+                registry.unregisterDevice(info.id);
+                events.disconnectedDevices.push_back(info.id);
+            }
+            connectController(info, registry, events);
+        } else if (navigationOnlyDevices_.erase(info.id)) {
+            axisHighState_.erase(info.id);
+            lastHatState_.erase(info.id);
+            connectController(info, registry, events);
+        }
+    }
+}
+
+void TvPlatform::connectController(const kit2d::ControllerInfo& info, input::DeviceRegistry& registry,
+                                   PlatformFrameEvents& events) {
+    if (hideVirtualControllers_ && isVirtualController(info)) {
+        if (navigationOnlyDevices_.try_emplace(info.id).second)
+            kit2d::logInfo(("Synthetic TV input kept for navigation only: " + info.name).c_str());
+        return;
+    }
+    events.connectedDevices.push_back(registry.registerDevice(buildDeviceIdentity(info)));
+}
+
 input::DeviceIdentity TvPlatform::buildDeviceIdentity(const kit2d::ControllerInfo& info) {
     input::DeviceIdentity device;
     device.runtimeId = info.id;
@@ -138,10 +181,11 @@ UiCommand TvPlatform::navigationControlCommand(input::DeviceRuntimeId device, co
 void TvPlatform::routeController(const kit2d::ControlEvent& event, input::DeviceRegistry& registry,
                                  PlatformFrameEvents& events) {
     if (const auto* added = std::get_if<kit2d::ControllerInfo>(&event)) {
-        events.connectedDevices.push_back(registry.registerDevice(buildDeviceIdentity(*added)));
+        connectController(*added, registry, events);
     } else if (const auto* removed = std::get_if<kit2d::DeviceRemoved>(&event)) {
         axisHighState_.erase(removed->id);
         lastHatState_.erase(removed->id);
+        if (navigationOnlyDevices_.erase(removed->id)) return;
         registry.unregisterDevice(removed->id);
         events.disconnectedDevices.push_back(removed->id);
     } else if (const auto* button = std::get_if<kit2d::ButtonEvent>(&event)) {
@@ -168,6 +212,14 @@ void TvPlatform::routeController(const kit2d::ControlEvent& event, input::Device
 
 void TvPlatform::routeButton(input::DeviceRuntimeId device, input::PhysicalButton button, bool pressed,
                              input::DeviceRegistry& registry, PlatformFrameEvents& events) {
+    if (const auto remote = navigationOnlyDevices_.find(device); remote != navigationOnlyDevices_.end()) {
+        const auto command = uiCommandForGamepadButton(button);
+        if (command >= UiCommand::Up && command <= UiCommand::Right)
+            remote->second[static_cast<std::size_t>(command) - static_cast<std::size_t>(UiCommand::Up)] = pressed;
+        if (pressed && command != UiCommand::None) events.uiEvents.push_back({command, device, true});
+        return;
+    }
+    if (!registry.isConnected(device)) return;
     registry.setButtonState(device, button, pressed);
     events.wizardEvents.push_back({device, input::PhysicalControl::fromButton(button), pressed, pressed ? 1.0f : 0.0f});
     if (!pressed) return;
@@ -186,6 +238,12 @@ void TvPlatform::routeRawButton(const kit2d::RawButtonEvent& event, input::Devic
         Button::West, Button::South, Button::East, Button::North, Button::LeftShoulder, Button::RightShoulder,
         Button::Back, Button::Start, Button::Back, Button::Start, Button::LeftStick, Button::RightStick
     };
+    if (navigationOnlyDevices_.contains(event.id)) {
+        if (!event.mappedDevice && event.button < legacy.size())
+            routeButton(event.id, legacy[event.button], event.pressed, registry, events);
+        return;
+    }
+    if (!registry.isConnected(event.id)) return;
     const auto control = input::PhysicalControl::fromRawButton(event.button);
     registry.setButtonState(event.id, control.button, event.pressed);
     events.wizardEvents.push_back({event.id, control, event.pressed, event.pressed ? 1.0f : 0.0f});
@@ -202,6 +260,11 @@ void TvPlatform::routeRawButton(const kit2d::RawButtonEvent& event, input::Devic
 
 void TvPlatform::routeAxis(input::DeviceRuntimeId device, input::PhysicalAxis axis, float value, bool raw,
                            input::DeviceRegistry& registry, PlatformFrameEvents& events) {
+    if (navigationOnlyDevices_.contains(device)) {
+        routeAxisNavigation(device, axis, value, true, events);
+        return;
+    }
+    if (!registry.isConnected(device)) return;
     const auto identity = registry.findIdentity(device);
     const bool remote = identity && identity->kind == input::ControllerKind::TvRemote;
     const bool trigger = axis == input::PhysicalAxis::LeftTrigger || axis == input::PhysicalAxis::RightTrigger;
@@ -234,6 +297,20 @@ void TvPlatform::collectHeldDirections(input::DeviceRegistry& registry, Platform
             [&](const auto& other) { return other.command == command && other.sourceDeviceId == id; });
         if (!duplicate) events.heldDirections.push_back({command, id, remote});
     };
+    constexpr std::array directionCommands {UiCommand::Up, UiCommand::Down, UiCommand::Left, UiCommand::Right};
+    for (unsigned key = 0; key < 256; ++key) {
+        const auto control = input::PhysicalControl::fromRawButton(static_cast<std::uint8_t>(key));
+        if (remoteNavigationState_.buttons[static_cast<std::size_t>(control.button)])
+            hold(remoteNavigationCommand(static_cast<std::uint8_t>(key)), input::kTvRemoteController, true);
+    }
+    constexpr std::array axisCommands {UiCommand::Left, UiCommand::Right, UiCommand::Up, UiCommand::Down};
+    for (const auto& [id, directions] : navigationOnlyDevices_) {
+        for (std::size_t i = 0; i < directions.size(); ++i)
+            if (directions[i]) hold(directionCommands[i], id, true);
+        if (const auto axes = axisHighState_.find(id); axes != axisHighState_.end())
+            for (std::size_t i = 0; i < axisCommands.size(); ++i)
+                if (axes->second[i]) hold(axisCommands[i], id, true);
+    }
 
     using Key = kit2d::Key;
     const auto& keyboard = window_->getInput().keys;

@@ -102,6 +102,19 @@ public:
 
     bool hasAnySaveState(adapters::ConsoleId console, const std::string& gameId) const;
 
+    // Hidden, core-specific one-shot resumes never participate in history or archive rotation.
+    bool writeResumeState(adapters::ConsoleId console, const SaveStateRecord& record,
+        std::string* errorOut = nullptr) const;
+    // Absence returns nullopt with an empty error; damaged/incompatible resumes report an error.
+    std::optional<SaveStateRecord> readResumeState(adapters::ConsoleId console,
+        const std::string& gameId, const std::string& coreId, const std::string& romSha256,
+        const std::string& coreVersion, std::string* errorOut = nullptr) const;
+    // Call only after a successful start, including a successful fresh-start fallback.
+    bool deleteResumeState(adapters::ConsoleId console, const std::string& gameId,
+        const std::string& coreId, std::string* errorOut = nullptr) const;
+    std::filesystem::path resumeStatePath(adapters::ConsoleId console,
+        const std::string& gameId, const std::string& coreId) const;
+
     std::filesystem::path batterySavePath(adapters::ConsoleId console, const std::string& gameId) const;
     std::filesystem::path saveStatePath(adapters::ConsoleId console, const std::string& gameId, int slotIndex) const;
 

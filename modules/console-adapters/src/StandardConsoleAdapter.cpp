@@ -5,7 +5,7 @@
 #include <stdexcept>
 
 namespace retroblast::adapters {
-StandardConsoleAdapter::StandardConsoleAdapter(ConsoleId console) {
+StandardConsoleAdapter::StandardConsoleAdapter(ConsoleId console, bool privateGenesisPrototype) {
     profile_.id = console;
     profile_.key = consoleKey(console);
     profile_.displayName = consoleDisplayName(console);
@@ -38,7 +38,7 @@ StandardConsoleAdapter::StandardConsoleAdapter(ConsoleId console) {
         add(ActionId::L,"L",RETRO_DEVICE_ID_JOYPAD_L); add(ActionId::R,"R",RETRO_DEVICE_ID_JOYPAD_R);
         break;
     case ConsoleId::Genesis:
-        profile_.defaultCoreId = "ares_md";
+        profile_.defaultCoreId = privateGenesisPrototype ? "clownmdemu" : "ares_md";
         profile_.maxPorts = 2;
         profile_.supportedCheatFormats.clear();
         profile_.supportedExtensions = {".md", ".gen", ".bin", ".smd", ".zip"};

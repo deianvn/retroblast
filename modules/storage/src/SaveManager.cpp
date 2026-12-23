@@ -178,7 +178,10 @@ bool parseStateFile(
         if (errorOut) *errorOut = "Corrupted save state identity.";
         return false;
     }
-    if (pos + shotBytes > bytes.size()) return false;
+    if (pos + shotBytes > bytes.size()) {
+        if (errorOut) *errorOut = "Corrupted save state screenshot.";
+        return false;
+    }
     outRecord.metadata.screenshotRgba.assign(
         bytes.begin() + static_cast<std::ptrdiff_t>(pos),
         bytes.begin() + static_cast<std::ptrdiff_t>(pos + shotBytes)
@@ -199,6 +202,40 @@ bool parseStateFile(
         );
     }
     return true;
+}
+
+bool writeStateFile(const std::filesystem::path& path, const SaveStateRecord& record, std::string* errorOut) {
+    if (record.metadata.gameId.empty() || record.metadata.coreId.empty()) {
+        if (errorOut) {
+            *errorOut = "Save state metadata requires non-empty gameId and coreId.";
+        }
+        return false;
+    }
+
+    std::vector<std::uint8_t> encoded;
+    encoded.reserve(128 + record.metadata.screenshotRgba.size() + record.coreState.size());
+    encoded.insert(encoded.end(), kStateMagic, kStateMagic + 4);
+    appendU32(encoded, kStateVersion);
+    appendU32(encoded, static_cast<std::uint32_t>(record.metadata.slotIndex));
+    appendString(encoded, record.metadata.coreId);
+    appendString(encoded, record.metadata.gameId);
+    appendString(encoded, record.metadata.romSha256);
+    appendI64(encoded, record.metadata.timestampUnix);
+    appendU32(encoded, record.metadata.screenshotWidth);
+    appendU32(encoded, record.metadata.screenshotHeight);
+    appendU32(encoded, static_cast<std::uint32_t>(record.metadata.screenshotRgba.size()));
+    appendString(encoded, record.metadata.saveId.empty() ? newSaveId() : record.metadata.saveId);
+    appendString(encoded, record.metadata.coreVersion);
+    encoded.insert(encoded.end(), record.metadata.screenshotRgba.begin(), record.metadata.screenshotRgba.end());
+    appendU32(encoded, static_cast<std::uint32_t>(record.coreState.size()));
+    encoded.insert(encoded.end(), record.coreState.begin(), record.coreState.end());
+
+    return writeFileAtomic(
+        path,
+        encoded.data(),
+        encoded.size(),
+        errorOut
+    );
 }
 
 } // namespace
@@ -277,42 +314,55 @@ bool SaveManager::restoreBatteryBackup(
     return writeBatterySave(console, gameId, bytes, errorOut);
 }
 
-bool SaveManager::writeSaveState(
-    adapters::ConsoleId console,
-    const SaveStateRecord& record,
-    std::string* errorOut
-) const {
-    if (record.metadata.gameId.empty() || record.metadata.coreId.empty()) {
-        if (errorOut) {
-            *errorOut = "Save state metadata requires non-empty gameId and coreId.";
-        }
+bool SaveManager::writeSaveState(adapters::ConsoleId console, const SaveStateRecord& record,
+    std::string* errorOut) const {
+    return writeStateFile(saveStatePath(console, record.metadata.gameId, record.metadata.slotIndex), record, errorOut);
+}
+
+std::filesystem::path SaveManager::resumeStatePath(adapters::ConsoleId console,
+    const std::string& gameId, const std::string& coreId) const {
+    std::ostringstream name;
+    name << "resume_" << std::hex << std::setfill('0');
+    for (unsigned char ch : coreId) name << std::setw(2) << static_cast<unsigned>(ch);
+    return layout_.saveStatesDir(console, gameId) / (name.str() + ".rbresume");
+}
+
+bool SaveManager::writeResumeState(adapters::ConsoleId console, const SaveStateRecord& record,
+    std::string* errorOut) const {
+    if (record.coreState.empty()) {
+        if (errorOut) *errorOut = "Resume state payload is empty.";
         return false;
     }
+    return writeStateFile(resumeStatePath(console, record.metadata.gameId, record.metadata.coreId), record, errorOut);
+}
 
-    std::vector<std::uint8_t> encoded;
-    encoded.reserve(128 + record.metadata.screenshotRgba.size() + record.coreState.size());
-    encoded.insert(encoded.end(), kStateMagic, kStateMagic + 4);
-    appendU32(encoded, kStateVersion);
-    appendU32(encoded, static_cast<std::uint32_t>(record.metadata.slotIndex));
-    appendString(encoded, record.metadata.coreId);
-    appendString(encoded, record.metadata.gameId);
-    appendString(encoded, record.metadata.romSha256);
-    appendI64(encoded, record.metadata.timestampUnix);
-    appendU32(encoded, record.metadata.screenshotWidth);
-    appendU32(encoded, record.metadata.screenshotHeight);
-    appendU32(encoded, static_cast<std::uint32_t>(record.metadata.screenshotRgba.size()));
-    appendString(encoded, record.metadata.saveId.empty() ? newSaveId() : record.metadata.saveId);
-    appendString(encoded, record.metadata.coreVersion);
-    encoded.insert(encoded.end(), record.metadata.screenshotRgba.begin(), record.metadata.screenshotRgba.end());
-    appendU32(encoded, static_cast<std::uint32_t>(record.coreState.size()));
-    encoded.insert(encoded.end(), record.coreState.begin(), record.coreState.end());
+std::optional<SaveStateRecord> SaveManager::readResumeState(adapters::ConsoleId console,
+    const std::string& gameId, const std::string& coreId, const std::string& romSha256,
+    const std::string& coreVersion, std::string* errorOut) const {
+    if (errorOut) errorOut->clear();
+    const auto path = resumeStatePath(console, gameId, coreId);
+    std::error_code ec;
+    const bool exists = std::filesystem::exists(path, ec);
+    if (ec) { if (errorOut) *errorOut = "Cannot inspect resume state: " + ec.message(); return std::nullopt; }
+    if (!exists) return std::nullopt;
+    std::vector<std::uint8_t> bytes;
+    if (!readFileBytes(path, bytes, 64u * 1024u * 1024u, errorOut)) return std::nullopt;
+    SaveStateRecord record;
+    if (!parseStateFile(bytes, record, true, errorOut)) return std::nullopt;
+    if (record.metadata.gameId != gameId || record.metadata.coreId != coreId ||
+        record.metadata.romSha256 != romSha256 || record.metadata.coreVersion != coreVersion || record.coreState.empty()) {
+        if (errorOut) *errorOut = "Resume state is incompatible with this game, ROM revision or core version.";
+        return std::nullopt;
+    }
+    return record;
+}
 
-    return writeFileAtomic(
-        saveStatePath(console, record.metadata.gameId, record.metadata.slotIndex),
-        encoded.data(),
-        encoded.size(),
-        errorOut
-    );
+bool SaveManager::deleteResumeState(adapters::ConsoleId console, const std::string& gameId,
+    const std::string& coreId, std::string* errorOut) const {
+    std::error_code ec;
+    std::filesystem::remove(resumeStatePath(console, gameId, coreId), ec);
+    if (ec && errorOut) *errorOut = "Cannot delete consumed resume state: " + ec.message();
+    return !ec;
 }
 
 std::optional<int> SaveManager::appendSaveState(adapters::ConsoleId console,

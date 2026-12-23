@@ -23,7 +23,7 @@ public:
     std::vector<ConsoleId> registeredConsoles() const;
     std::vector<CoreDescriptor> coresForConsole(ConsoleId console) const;
 
-    static CoreRegistry createDefaultPhase0();
+    static CoreRegistry createDefaultPhase0(bool privateGenesisPrototype = false);
 
 private:
     std::unordered_map<ConsoleId, std::unique_ptr<ConsoleAdapter>> adapters_;

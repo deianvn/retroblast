@@ -4,8 +4,14 @@
 [menu reference and step-by-step tutorial guide](README_AGENTS.md).
 [AGENTS.md](AGENTS.md) requires keeping it synchronized with menu changes.
 
-Original code licensed under **GPL-2.0-only**. See [LICENSE](LICENSE), [NOTICE](NOTICE) and
-[third-party licenses and redistribution instructions](docs/LICENSES.md).
+Owner-controlled original code is **MIT**; upstream cores/dependencies retain
+their licenses. The combined application is **not all MIT**. ClownMDEmu is an
+opt-in **local-only Android Debug prototype** (`-PgenesisPrototype=true`);
+public distribution/store submission is **blocked pending license clearance**
+because of its AGPLv3/GPLv2 GLideN64 combination. Ordinary Android builds exclude
+ClownMDEmu and retain ares. Apple/desktop keep ares and still include GPL cores;
+this is not an Apple App Store compliance guarantee. See [LICENSE](LICENSE),
+[NOTICE](NOTICE) and [licensing, source and store guidance](docs/LICENSES.md).
 
 KitFS ROM browsing filters files using the selected console adapter's supported
 extensions, while keeping ZIPs and folders available. The picker supplies a
@@ -34,6 +40,8 @@ A controller-first, multi-console emulator frontend built for the living room (*
   - New gamepads immediately enter a separate **Navigation** setup for OK, Back, the four D-pad directions and the in-game menu hotkey, each captured by a continuous two-second hold with a filling progress bar. Profiles persist independently of emulator bindings; known controllers reuse their saved navigation on reconnect. During gameplay, setup pauses the game, then opens player-side assignment and returns to the pause dialog; gameplay resumes only when requested.
   - **Configure Controller** detects the entering gamepad and shows two sections on the same page: **Buttons** above and **Analog** below. Up/Down selects a section; OK starts its independent wizard inline. Both diagrams remain visible. Button diagrams omit analog sticks; NES/SNES/Sega/GB/GBC/GBA and N64 show one stick in the analog section, PS1 shows two. Each section saves automatically after the final two-second hold is released; there are no dedicated L3/R3 prompts or normal approval step. Saving or cancelling one preserves the other's bindings. Select and Start remain last in the buttons wizard. Keyboard Escape / remote Back cancels the active wizard; Left/Right moves back/skips.
   - **In-game menu**: **Resume / Save / Load / Reset / Cheats / Close**. Back always resumes the game directly. Reset restarts the game and resumes while preserving saves and reapplying cheats. Cheats are available here for the active game.
+  - **One-shot resume**: closing a game or normally quitting stores a hidden per-game/core resume. The next successful game start restores it once and deletes it, without adding a Recent entry. If it cannot be restored, the game starts fresh with a warning. Manual saves, archives and battery data remain separate.
+  - **Controller visibility**: **Settings → Hide Virtual Controllers** is global and defaults to On. It filters names containing `virtual` case-insensitively, applies immediately, and can be turned Off. Filtered inputs retain menu navigation. Status-bar messages disappear after five seconds.
   - **Save history**: Save appends a new entry every time; Load starts on the newest **Recent** save, so OK immediately loads it. Up/Down browses saves; Right switches to the named **Archive**, and Left restores the previous Recent selection. Thumbnails, timestamps and producing core versions identify saves. Loading first saves current progress as a recovery checkpoint. Retains the latest 20 Recent entries per game by default, pruning only after the new state is flushed and verified. Each emulator has its own limit (1–1000) in **Settings**; lowering it rotates existing Recent histories immediately.
   - **Named archive**: after saving, Menu/Start while Save is selected opens **Save Actions → Add to Archive**. Menu/Start (or an available X/Y button) on any Load entry opens **Add to Archive / Rename / Delete**, depending on its pane. Names have useful defaults, quick tags and an on-screen keyboard; hardware typing is supported. Canceling naming leaves the rotating save intact. Archived states are excluded from the Recent limit, sort by name and remain unchanged when loaded; subsequent saves return to Recent. Delete requires explicit confirmation. Empty Archive panes do not take focus, and pane selections survive switching and renaming.
   - Archive promotion and renaming update only a small atomic per-game index; the immutable state, embedded thumbnail and ROM/core metadata stay in their original bundle. New saves have UUID identities and core-version metadata, while existing v1 states remain readable and can be archived without rewriting. Archived states from a different reported core version show a warning before loading. Battery RAM/memory cards remain separate. Archives are local; no cloud sync is configured.
@@ -45,6 +53,13 @@ A controller-first, multi-console emulator frontend built for the living room (*
   - Separated atomic storage for battery saves, visual save states, cheats, profiles, per-core ROM folders/mounts, and tvOS cache-eviction detection.
 
 ## Build & Test (Desktop Development Harness)
+
+The local-only Android Genesis prototype adds the faster ClownMDEmu core without
+changing desktop or Apple defaults. It is explicitly opt-in, carries a private
+prototype label, and has no Release variant. **Sega Genesis → SETTINGS → GENESIS
+CORE** switches back to ares; each core keeps separate saves. See the
+[Android prototype instructions](targets/android-tv/README.md#local-only-faster-genesis-prototype).
+This prototype is **not cleared for public distribution or store submission**.
 
 Place Kit2D 0.7.1 and KitFS 0.2 next to RetroBlast, or set
 `RETROBLAST_KIT2D_SOURCE_DIR` and `RETROBLAST_KITFS_SOURCE_DIR` to their checkouts.
@@ -170,6 +185,12 @@ the Disc entry changes discs while paused. Save states remain tied to their
 producing core; existing SwanStation states are retained but not offered by the
 replacement cores. PS1 ROM source settings migrate from SwanStation automatically.
 
-See [GPLv2 migration audit](docs/GPLV2-MIGRATION.md) for the selected licenses
-and excluded components. A top-level core license does not describe every optional
-component, and GPLv2 alone is not a guarantee of App Store compatibility.
+See the [licensing transition and historical GPLv2 audit](docs/GPLV2-MIGRATION.md)
+for pinned component evidence, the Android AGPLv3/GPLv2 release blocker and
+excluded components. Commercial sales are allowed by MIT/GPL/AGPL when their
+conditions are met, not by non-commercial-only core grants without permission.
+Publish exact matching Corresponding Source and usable rebuild instructions;
+signing keys normally stay private, subject to applicable Installation Information
+requirements. Analytics IDs may use placeholders but are not true client secrets.
+A top-level core license does not describe every optional component, and neither
+MIT nor publishing source guarantees Google Play or Apple App Store compliance.

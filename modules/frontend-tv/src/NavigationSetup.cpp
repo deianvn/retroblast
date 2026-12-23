@@ -1,5 +1,6 @@
 #include "retroblast/frontend/TvFrontendApp.hpp"
 #include "retroblast/frontend/BitmapFont.hpp"
+#include "retroblast/input/RemoteController.hpp"
 #include <algorithm>
 
 namespace retroblast::frontend {
@@ -61,10 +62,11 @@ void TvFrontendApp::openNavigationSetup(input::DeviceRuntimeId id) {
         saveActiveBatteryRam();
     }
     navigationController_.reset();
-    const auto device = deviceRegistry_.findIdentity(id);
-    if (device && device->kind == input::ControllerKind::Gamepad) {
+    const auto device = id == input::kTvRemoteController
+        ? std::optional{input::tvRemoteController()} : deviceRegistry_.findIdentity(id);
+    if (device && (device->kind == input::ControllerKind::Gamepad || device->kind == input::ControllerKind::TvRemote)) {
         navigationController_ = *device;
-        navigationWizard_.begin(*device, deviceRegistry_.stateOf(id));
+        navigationWizard_.begin(*device, id == input::kTvRemoteController ? input::DeviceLiveState{} : deviceRegistry_.stateOf(id));
     }
     pushScreen(TvScreen::NavigationSetup);
 }
@@ -106,7 +108,7 @@ void TvFrontendApp::finishNavigationSetup() {
 }
 
 void TvFrontendApp::handleNavigationSetupInput(const platform::PlatformUiEvent& ev) {
-    // Captured gamepad buttons never double as navigation while recording OK/Back.
+    // Captured controls never double as navigation while recording OK/Back.
     if (!ev.fromRemoteOrKeyboard) return;
     if (ev.command == platform::UiCommand::Back) leaveNavigationSetup();
     else if (ev.command == platform::UiCommand::Select && navigationController_ && navigationWizard_.completed()) finishNavigationSetup();
@@ -126,8 +128,12 @@ void TvFrontendApp::renderNavigationSetup(kit2d::Graphics& g, int w, int h) {
         g.fillRect({w / 2 - 180, 376, 360, 10});
         g.setColor(45, 212, 191, 255);
         g.fillRect({w / 2 - 180, 376, static_cast<int>(360 * navigationWizard_.holdProgress()), 10});
-        BitmapFont::drawTextCentered(g, "HOLD ONE BUTTON OR A COMBINATION, THEN RELEASE", w / 2, 400, 148, 163, 184);
+        const bool remote = navigationController_->runtimeId == input::kTvRemoteController;
+        BitmapFont::drawTextCentered(g, remote ? "HOLD ONE REMOTE BUTTON, THEN RELEASE. BACK MAY BE REUSED FOR MENU." :
+            "HOLD ONE BUTTON OR A COMBINATION, THEN RELEASE", w / 2, 400, 148, 163, 184);
     }
-    BitmapFont::drawText(g, "KEYBOARD ESC / REMOTE BACK: CANCEL", 64, h - 82, 148, 163, 184);
+    const bool remote = navigationController_ && navigationController_->runtimeId == input::kTvRemoteController;
+    BitmapFont::drawText(g, remote ? "SHORT REMOTE BACK / KEYBOARD ESC: CANCEL" :
+        "KEYBOARD ESC / REMOTE BACK: CANCEL", 64, h - 82, 148, 163, 184);
 }
 } // namespace retroblast::frontend

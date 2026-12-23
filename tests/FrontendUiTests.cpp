@@ -3,6 +3,7 @@
 #include "N64TestRom.hpp"
 #include "retroblast/input/MenuShortcutCapture.hpp"
 #include "retroblast/input/KeyboardController.hpp"
+#include "retroblast/input/RemoteController.hpp"
 #include "ZipTestHelpers.hpp"
 
 #include "retroblast/adapters/NesAdapter.hpp"
@@ -11,6 +12,7 @@
 #include "retroblast/frontend/MenuListLayout.hpp"
 #include "retroblast/frontend/GameGenieKeyboard.hpp"
 #include "retroblast/frontend/TvFrontendApp.hpp"
+#include "retroblast/host/MockNesCore.hpp"
 #include "retroblast/storage/AtomicFile.hpp"
 
 #include <kitfs/kitfs.hpp>
@@ -347,6 +349,110 @@ void testGameGenieKeyboardInput() {
     RB_REQUIRE(kb.buffer() == "OZTLLX", "Buffer matches OZTLLX");
     RB_REQUIRE(pressKey(1, 8), "Valid 6-char Game Genie code submits cleanly");
     RB_REQUIRE(submitted == "OZTLLX" && kb.buffer().empty(), "Submitted code returned and buffer cleared");
+}
+
+void testPrivateGenesisSettingsAndSaveIsolation() {
+    const auto root = std::filesystem::temp_directory_path() / "retroblast_private_genesis";
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root / "roms");
+    const auto data = root / "data";
+    std::vector<std::uint8_t> rom(32768);
+    std::copy_n("SEGA GENESIS    ", 16, rom.begin() + 0x100);
+    RB_REQUIRE(writeFileAtomic(root / "roms" / "game.md", rom.data(), rom.size()), "Write Genesis scan fixture");
+    LaunchOptions options;
+    options.hidden = true;
+    options.dataDirOverride = data;
+    TvFrontendApp app;
+    std::string error;
+    RB_REQUIRE(app.initialize(options, &error), "Initialize save-isolation fixture: " + error);
+    app.coreRegistry() = CoreRegistry::createDefaultPhase0(true);
+    RB_REQUIRE(app.setCoreRomsFolderAndScan("ares_md", (root / "roms").string(), &error), "Scan ares source");
+    const auto games = app.libraryIndex().gamesForConsole(ConsoleId::Genesis);
+    RB_REQUIRE(games.size() == 1, "One Genesis source");
+    SaveManager original(StorageLayout::fromSingleRoot(data));
+    SaveStateRecord record;
+    record.metadata.gameId = games[0].identity.gameId;
+    record.metadata.coreId = "ares_md";
+    record.coreState = {1, 2, 3};
+    RB_REQUIRE(original.writeSaveState(ConsoleId::Genesis, record) &&
+        original.writeBatterySave(ConsoleId::Genesis, record.metadata.gameId, {4, 5, 6}), "Seed old ares progress");
+    RB_REQUIRE(app.setCoreRomsFolderAndScan("clownmdemu", (root / "roms").string(), &error), "Scan private core source");
+    auto indexed = app.libraryIndex().gamesForConsole(ConsoleId::Genesis);
+    auto fast = std::find_if(indexed.begin(), indexed.end(), [](const auto& game) { return game.coreId == "clownmdemu"; });
+    RB_REQUIRE(fast != indexed.end() && !fast->resumeAvailable, "Ares states are not advertised as ClownMDEmu states");
+    SaveManager isolated(StorageLayout::fromSplitRoots(data / "core-data" / "clownmdemu", data));
+    record.metadata.coreId = "clownmdemu";
+    record.coreState = {7, 8, 9};
+    RB_REQUIRE(isolated.writeSaveState(ConsoleId::Genesis, record), "Write separate private-core state");
+    RB_REQUIRE(app.setCoreRomsFolderAndScan("clownmdemu", (root / "roms").string(), &error), "Rescan private saves");
+    indexed = app.libraryIndex().gamesForConsole(ConsoleId::Genesis);
+    fast = std::find_if(indexed.begin(), indexed.end(), [](const auto& game) { return game.coreId == "clownmdemu"; });
+    RB_REQUIRE(fast != indexed.end() && fast->resumeAvailable, "Private save badges use the isolated storage root");
+    const auto old = original.readSaveState(ConsoleId::Genesis, record.metadata.gameId, 0, "ares_md", "");
+    RB_REQUIRE(old && old->coreState == std::vector<std::uint8_t>({1, 2, 3}) &&
+        original.readBatterySave(ConsoleId::Genesis, record.metadata.gameId) == std::vector<std::uint8_t>({4, 5, 6}),
+        "Existing ares states and battery saves remain intact");
+    app.dispatchUiEvent({UiCommand::Down, 0, true});
+    app.dispatchUiEvent({UiCommand::Down, 0, true});
+    app.dispatchUiEvent({UiCommand::Select, 0, true});
+    RB_REQUIRE(app.selectedConsole() == ConsoleId::Genesis, "Open Genesis menu");
+    for (int i = 0; i < 3; ++i) app.dispatchUiEvent({UiCommand::Down, 0, true});
+    app.dispatchUiEvent({UiCommand::Select, 0, true});
+    app.dispatchUiEvent({UiCommand::Down, 0, true});
+    app.dispatchUiEvent({UiCommand::Right, 0, true});
+    RB_REQUIRE(app.emulatorSettings().genesisCore() == "clownmdemu", "Genesis selector chooses the fast private core");
+    app.dispatchUiEvent({UiCommand::Right, 0, true});
+    RB_REQUIRE(app.emulatorSettings().genesisCore() == "ares_md", "Genesis selector can restore ares");
+    app.dispatchUiEvent({UiCommand::Down, 0, true});
+    app.dispatchUiEvent({UiCommand::Right, 0, true});
+    RB_REQUIRE(!app.emulatorSettings().hideVirtualControllers(), "Settings can show virtual controllers");
+    app.dispatchUiEvent({UiCommand::Menu, 0, true});
+    RB_REQUIRE(app.emulatorSettings().hideVirtualControllers(), "Menu resets virtual-controller filtering to its enabled default");
+    app.renderSingleFrame();
+    app.shutdown();
+    std::filesystem::remove_all(root);
+}
+
+void testIrRemoteNavigationCapture() {
+    using namespace retroblast;
+    const auto root = std::filesystem::temp_directory_path() / "retroblast_ir_navigation";
+    std::filesystem::remove_all(root);
+    LaunchOptions options;
+    options.hidden = true;
+    options.dataDirOverride = root;
+    TvFrontendApp app;
+    std::string error;
+    RB_REQUIRE(app.initialize(options, &error), "Initialize IR navigation fixture: " + error);
+    app.dispatchUiEvent({UiCommand::Up, 0, true});
+    app.dispatchUiEvent({UiCommand::Select, 0, true});
+    RB_REQUIRE(app.currentScreen() == TvScreen::NavigationSetup, "Open navigation setup from remote menu input");
+    const input::RemoteKey keys[] {input::RemoteKey::Select, input::RemoteKey::Back,
+        input::RemoteKey::Up, input::RemoteKey::Down, input::RemoteKey::Left,
+        input::RemoteKey::Right, input::RemoteKey::Menu};
+    for (const auto key : keys) {
+        const auto control = input::remoteKeyControl(key);
+        app.dispatchControllerInputBatch({{input::kTvRemoteController, control, true, 1}},
+            {{key == input::RemoteKey::Back ? UiCommand::Back : UiCommand::Select, input::kTvRemoteController, true}});
+        app.updateControllerMapping(input::MappingWizard::Clock::now() + std::chrono::seconds(2));
+        app.dispatchControllerInputBatch({{input::kTvRemoteController, control, false, 0}}, {});
+    }
+    RB_REQUIRE(app.currentScreen() == TvScreen::ConsoleLibrary, "All seven IR holds save and finish setup");
+    ProfileStore store(StorageLayout::fromSingleRoot(root));
+    const auto profiles = store.loadNavigationProfiles();
+    const auto saved = std::find_if(profiles.begin(), profiles.end(), [](const auto& profile) {
+        return profile.matches(input::tvRemoteController());
+    });
+    RB_REQUIRE(saved != profiles.end() && saved->ok == input::remoteKeyControl(input::RemoteKey::Select).button &&
+        saved->back == input::remoteKeyControl(input::RemoteKey::Back).button &&
+        !app.deviceRegistry().isConnected(input::kTvRemoteController),
+        "IR navigation persists without creating another assignable controller");
+    app.dispatchUiEvent({UiCommand::Select, 0, true});
+    const auto back = input::remoteKeyControl(input::RemoteKey::Back);
+    app.dispatchControllerInputBatch({{input::kTvRemoteController, back, true, 1}}, {});
+    app.dispatchControllerInputBatch({{input::kTvRemoteController, back, false, 0}}, {});
+    RB_REQUIRE(app.currentScreen() == TvScreen::ConsoleLibrary, "A short remote Back cancels without replacing the saved profile");
+    app.shutdown();
+    std::filesystem::remove_all(root);
 }
 
 void testHeadlessAppWithKit2d() {
@@ -1267,6 +1373,139 @@ void testStickClicksForRawAndPartiallyMappedControllers() {
     platform.shutdown();
 }
 
+void testHiddenExitResumeLifecycle() {
+    using retroblast::host::MockNesCore;
+    const auto root = std::filesystem::current_path() / "build" / "resume-frontend-test";
+    std::filesystem::remove_all(root);
+    const auto rom = makeSyntheticNesRom(0x73);
+    const auto romPath = root / "Resume.nes";
+    RB_REQUIRE(writeFileAtomic(romPath, rom.data(), rom.size()), "Write synthetic resume fixture");
+    LaunchOptions options;
+    options.dataDirOverride = root / "data";
+    options.initialRomPath = romPath;
+    options.corePathOverride = root / "not-a-core";
+    RB_REQUIRE(writeTextAtomic(options.corePathOverride, "not a dynamic library"), "Force deterministic headless mock backend");
+    options.hidden = true;
+    options.headlessFrames = 1;
+    SaveManager saves(StorageLayout::fromSingleRoot(options.dataDirOverride));
+    std::string gameId;
+    SaveStateRecord resume;
+    std::vector<std::uint8_t> manualBytes;
+    const auto pause = [](TvFrontendApp& app) { app.dispatchUiEvent({UiCommand::Menu, 0, true}); };
+    const auto close = [](TvFrontendApp& app) {
+        app.dispatchUiEvent({UiCommand::Up, 0, true});
+        app.dispatchUiEvent({UiCommand::Select, 0, true});
+    };
+    {
+        MockNesCore::resetState();
+        TvFrontendApp app;
+        std::string error;
+        RB_REQUIRE(app.initialize(options, &error) && settledScreen(app) == TvScreen::Playing, "Start resume lifecycle fixture: " + error);
+        gameId = app.libraryIndex().gamesForConsole(ConsoleId::Nes).front().identity.gameId;
+        pause(app);
+        RB_REQUIRE(saves.listSaveStateSlots(ConsoleId::Nes, gameId).empty(), "Pausing does not create visible saves");
+        app.dispatchUiEvent({UiCommand::Down, 0, true});
+        app.dispatchUiEvent({UiCommand::Select, 0, true});
+        RB_REQUIRE(readFileBytes(saves.saveStatePath(ConsoleId::Nes, gameId, 0), manualBytes), "Create explicit manual save");
+        RB_REQUIRE(saves.archiveSaveState(ConsoleId::Nes, gameId, 0, "Manual"), "Protect manual state in archive");
+        MockNesCore::state().frameCounter = 100000;
+        MockNesCore::state().batteryRam[0] = 0x9a;
+        app.dispatchUiEvent({UiCommand::Back, 0, true});
+        pause(app);
+        close(app);
+        RB_REQUIRE(app.currentScreen() == TvScreen::ConsoleLibrary &&
+            saves.listSaveStateSlots(ConsoleId::Nes, gameId).empty() && saves.listArchivedSaveStates(ConsoleId::Nes, gameId).size() == 1,
+            "Close stores no visible Recent entry and retains the manual archive");
+        const auto saved = saves.readResumeState(ConsoleId::Nes, gameId, "fceumm",
+            app.libraryIndex().gamesForConsole(ConsoleId::Nes).front().identity.contentSha256, "0.1-test", &error);
+        RB_REQUIRE(saved.has_value(), "Close stores a hidden compatible resume: " + error);
+        resume = *saved;
+        app.shutdown();
+    }
+    const auto path = saves.resumeStatePath(ConsoleId::Nes, gameId, "fceumm");
+    {
+        MockNesCore::resetState();
+        auto browseOptions = options;
+        browseOptions.initialRomPath.clear();
+        TvFrontendApp app;
+        std::string error;
+        RB_REQUIRE(app.initialize(browseOptions, &error), "Initialize prepare/cancel resume test: " + error);
+        app.openFileBrowser(ConsoleId::Nes, "fceumm");
+        RB_REQUIRE(app.browserController()->requestOpenFile(kitfs::Uri::fromLocalPath(romPath)) &&
+            settledScreen(app) == TvScreen::AssignControllers && std::filesystem::exists(path),
+            "Preparing ROM and reaching assignment does not consume resume");
+        app.dispatchUiEvent({UiCommand::Back, 0, true});
+        RB_REQUIRE(std::filesystem::exists(path), "Backing out of assignment retains resume");
+        app.deviceRegistry().registerDevice(retroblast::input::keyboardController(0));
+        app.openFileBrowser(ConsoleId::Nes, "fceumm");
+        RB_REQUIRE(app.browserController()->requestOpenFile(kitfs::Uri::fromLocalPath(romPath)) &&
+            settledScreen(app) == TvScreen::AssignControllers, "Prepare again for late start cancellation");
+        app.dispatchUiEvent({UiCommand::Left, retroblast::input::kKeyboardControllers[0], false});
+        app.dispatchUiEvent({UiCommand::Select, 0, true});
+        RB_REQUIRE(app.currentScreen() == TvScreen::Loading, "Starting session remains asynchronous");
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (app.emulationHost().state() != retroblast::host::HostState::GameLoadedPaused &&
+            std::chrono::steady_clock::now() < deadline)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        RB_REQUIRE(app.emulationHost().state() == retroblast::host::HostState::GameLoadedPaused,
+            "Worker loads the game before the UI commits the start");
+        app.dispatchUiEvent({UiCommand::Back, 0, true});
+        waitForLoading(app);
+        RB_REQUIRE(std::filesystem::exists(path), "Cancelling a loaded-but-not-started game does not consume resume");
+        app.shutdown();
+        RB_REQUIRE(std::filesystem::exists(path), "Assignment cancellation and shutdown retain the unconsumed resume");
+    }
+    {
+        MockNesCore::resetState();
+        const auto otherRom = makeSyntheticNesRom(0x74);
+        auto otherOptions = options;
+        otherOptions.initialRomPath = root / "Other.nes";
+        RB_REQUIRE(writeFileAtomic(otherOptions.initialRomPath, otherRom.data(), otherRom.size()), "Write another game fixture");
+        TvFrontendApp app;
+        std::string error;
+        RB_REQUIRE(app.initialize(otherOptions, &error) && settledScreen(app) == TvScreen::Playing &&
+            std::filesystem::exists(path), "Starting another game leaves the original game's resume intact");
+        app.shutdown();
+    }
+    {
+        MockNesCore::resetState();
+        TvFrontendApp app;
+        std::string error;
+        RB_REQUIRE(app.initialize(options, &error) && settledScreen(app) == TvScreen::Playing, "Restart hidden resume: " + error);
+        pause(app);
+        RB_REQUIRE(MockNesCore::state().frameCounter >= 100000 && MockNesCore::state().batteryRam[0] == 0x9a &&
+            !std::filesystem::exists(path) && saves.listSaveStateSlots(ConsoleId::Nes, gameId).empty(),
+            "Next successful start restores and consumes hidden resume without a load-history checkpoint");
+        app.shutdown();
+        RB_REQUIRE(std::filesystem::exists(path), "Normal shutdown creates the next hidden resume");
+    }
+    for (int failure = 0; failure < 3; ++failure) {
+        auto bad = resume;
+        std::string error;
+        if (failure == 0) RB_REQUIRE(writeTextAtomic(path, "corrupt"), "Seed corrupt hidden resume");
+        else {
+            if (failure == 1) bad.metadata.coreVersion = "incompatible";
+            else bad.coreState = {1};
+            RB_REQUIRE(saves.writeResumeState(ConsoleId::Nes, bad, &error), "Seed rejected hidden resume: " + error);
+        }
+        MockNesCore::resetState();
+        TvFrontendApp app;
+        RB_REQUIRE(app.initialize(options, &error) && settledScreen(app) == TvScreen::Playing, "Failed resume starts fresh without prompting: " + error);
+        pause(app);
+        RB_REQUIRE(app.statusBanner().find("STARTED FRESH") != std::string::npos && !std::filesystem::exists(path) &&
+            MockNesCore::state().frameCounter < 100000 && MockNesCore::state().batteryRam[0] == 0x9a,
+            "Fresh fallback warns, consumes resume only after start and preserves battery progress");
+        RB_REQUIRE(MockNesCore::state().initCount == (failure == 2 ? 2 : 1) &&
+            MockNesCore::state().loadCount == (failure == 2 ? 2 : 1),
+            "Unserialize failure fully recreates the core and reloads ROM instead of continuing mutated state");
+        std::vector<std::uint8_t> after;
+        RB_REQUIRE(readFileBytes(saves.saveStatePath(ConsoleId::Nes, gameId, 0), after) && after == manualBytes &&
+            saves.listSaveStateSlots(ConsoleId::Nes, gameId).empty(), "Fallback preserves manual archive bytes and creates no history");
+        app.shutdown();
+    }
+    std::filesystem::remove_all(root);
+}
+
 void testStandalonePauseMenuRollingHistoryAndInGameCheats() {
     const auto root = std::filesystem::temp_directory_path() / "retroblast_pause_history";
     std::filesystem::remove_all(root);
@@ -1363,6 +1602,9 @@ void testStandalonePauseMenuRollingHistoryAndInGameCheats() {
         send(UiCommand::Select); // Close.
         RB_REQUIRE(settledScreen(app) == TvScreen::ConsoleLibrary && app.emulationHost().state() == retroblast::host::HostState::Idle,
             "Sixth in-game entry closes the emulator session");
+        RB_REQUIRE(saves.listSaveStateSlots(ConsoleId::Nes, gameId).size() == 20 &&
+            saves.listSaveStateSlots(ConsoleId::Nes, gameId).front().slotIndex == 25,
+            "Close neither appends nor deletes any old visible history");
         send(UiCommand::Select); // NES.
         for (int i = 0; i < 3; ++i) send(UiCommand::Down);
         send(UiCommand::Select); // Settings.
@@ -2643,6 +2885,7 @@ void testFourDirectionalPlayerSelection() {
 }
 
 void runAll() {
+    testHiddenExitResumeLifecycle();
     testFourDirectionalPlayerSelection();
     testNamedArchiveMenusAndPaneFocus();
     testKeyboardGameplayAndCapture();
@@ -2665,6 +2908,8 @@ void runAll() {
     testFocusGraphNavigation();
     testGameGenieKeyboardInput();
     testHeadlessAppWithKit2d();
+    testIrRemoteNavigationCapture();
+    testPrivateGenesisSettingsAndSaveIsolation();
     testKitfsBrowseAndLaunchRomEndToEnd();
     testKitfsSetCoreRomsFolderAndRemoteAuthEndToEnd();
     testKitfsRegisterSmbServerDirectlyFromFileBrowser();

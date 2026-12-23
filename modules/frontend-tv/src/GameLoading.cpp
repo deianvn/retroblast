@@ -4,6 +4,7 @@
 #include "retroblast/host/MockNesCore.hpp"
 #include "retroblast/platform/PlatformPaths.hpp"
 #include "retroblast/storage/AtomicFile.hpp"
+#include <kit2d/core/Log.hpp>
 #include <algorithm>
 #include <cmath>
 #include <iomanip>
@@ -43,7 +44,13 @@ TvFrontendApp::CoreLoadResult TvFrontendApp::openCoreForLaunch(const adapters::C
     host::HostConfig config;
     config.fileSystem = &fileSystem_;
     config.systemDirectory = storageLayout_.biosDir().string();
-    config.saveDirectory = storageLayout_.batterySavesDir(core.console).string();
+    config.saveDirectory = storageForCore(core.coreId).batterySavesDir(core.console).string();
+    std::error_code directoryError;
+    std::filesystem::create_directories(config.saveDirectory, directoryError);
+    if (directoryError) {
+        result.error = "SAVE DIRECTORY ERROR: " + directoryError.message();
+        return result;
+    }
     config.optionOverrides = result.options;
     result.error.clear();
     if (!emulationHost_.loadCore(std::move(backend), *adapter, core, config, &result.error))
@@ -134,7 +141,7 @@ TvFrontendApp::LoadingResult TvFrontendApp::prepareRomInBackground(storage::Libr
     }
     loadingStage_.store(LoadStage::Reading);
     auto prepared = virtualPath ? kitfs::Result<storage::PreparedRom>(storage::PreparedRom{})
-        : storage::prepareRomResource(*resource, console, member, needsFile, archive);
+        : storage::prepareRomResource(*resource, console, member, needsFile, archive, core->coreId == "clownmdemu");
     if (virtualPath) { prepared->streamPath = *virtualPath; prepared->playablePath = *virtualPath; }
     if (!prepared) {
         result.error = "ROM READ FAILED: " + prepared.error().message;
@@ -152,7 +159,8 @@ TvFrontendApp::LoadingResult TvFrontendApp::prepareRomInBackground(storage::Libr
 bool TvFrontendApp::prepareGameLaunch(const storage::LibraryGameEntry& game, bool showAssignmentFirst, bool inferArchiveConsole) {
     if (isLoading()) return false;
     auto target = game;
-    if (target.identity.console == adapters::ConsoleId::PlayStation) {
+    if (target.identity.console == adapters::ConsoleId::PlayStation ||
+        target.identity.console == adapters::ConsoleId::Genesis) {
         // Core preference belongs to the UI; pass an immutable choice to the job.
         const auto previous = selectedConsole_;
         selectedConsole_ = target.identity.console;
@@ -215,13 +223,36 @@ bool TvFrontendApp::startLoadedGameSession() {
                 emulationHost_.unloadRom(); task.outcome = LoadOutcome::Cancelled; return std::move(task);
             }
             const auto* adapter = registry_.findAdapter(core.console);
-            for (unsigned port = 0; port < adapter->profile().maxPorts; ++port)
-                emulationHost_.setControllerPortDevice(port, emulationHost_.preferredControllerDevice(port, adapter->profile().libretroControllerDevice));
-            const auto ram = saveManager_->readBatterySave(core.console, task.game.identity.gameId);
-            if (!ram.empty()) emulationHost_.writeSaveRam(ram);
+            const auto ram = savesForCore(core.coreId).readBatterySave(core.console, task.game.identity.gameId);
+            const auto initializeGame = [&]() {
+                for (unsigned port = 0; port < adapter->profile().maxPorts; ++port)
+                    emulationHost_.setControllerPortDevice(port, emulationHost_.preferredControllerDevice(port, adapter->profile().libretroControllerDevice));
+                if (!ram.empty()) emulationHost_.writeSaveRam(ram);
+            };
+            initializeGame();
+            std::string resumeError;
+            const auto resume = savesForCore(core.coreId).readResumeState(core.console, task.game.identity.gameId,
+                core.coreId, task.game.identity.contentSha256, emulationHost_.coreVersion(), &resumeError);
+            if (resume && !emulationHost_.unserializeState(resume->coreState, &resumeError)) {
+                // A failed unserialize may already have mutated the emulator. Recreate it,
+                // then reload the original ROM and battery data before starting fresh.
+                emulationHost_.unloadCore();
+                task.core = openCoreForLaunch(core, false);
+                if (!task.core->error.empty() ||
+                    !emulationHost_.loadRom(task.prepared->corePath(), task.prepared->bytes, &error)) {
+                    task.error = "RESUME FAILED: " + resumeError + "; FRESH START FAILED: " +
+                        (!task.core->error.empty() ? task.core->error : error);
+                    return std::move(task);
+                }
+                initializeGame();
+            }
+            if (!resumeError.empty()) task.error = "RESUME UNAVAILABLE; STARTED FRESH: " + resumeError;
             std::vector<std::string> errors;
             emulationHost_.applyCheatGroups(cheats, &errors);
-            if (!errors.empty()) task.error = errors.front();
+            if (!errors.empty()) {
+                if (!task.error.empty()) task.error += "; ";
+                task.error += errors.front();
+            }
             task.prepared->bytes.clear(); task.prepared->bytes.shrink_to_fit();
             task.outcome = LoadOutcome::Loaded;
             return std::move(task);
@@ -275,7 +306,7 @@ void TvFrontendApp::updateLoading() {
         activeGame_ = std::move(result.game);
         selectedConsole_ = activeGame_->identity.console;
         preparedRom_ = std::move(result.prepared);
-        activeGame_->resumeAvailable = saveManager_->hasAnySaveState(selectedConsole_, activeGame_->identity.gameId);
+        activeGame_->resumeAvailable = savesForCore(activeCoreId_).hasAnySaveState(selectedConsole_, activeGame_->identity.gameId);
         libraryIndex_->upsertGame(*activeGame_);
         libraryIndex_->saveIndex();
         if (result.outcome == LoadOutcome::Prepared) {
@@ -289,14 +320,26 @@ void TvFrontendApp::updateLoading() {
             inputRouter_.configureSession(*registry_.findAdapter(selectedConsole_), activeGame_->identity.gameId);
             const auto timing = emulationHost_.timingInfo();
             platform_.configureAudio(timing.sampleRateHz);
+            if (!emulationHost_.start()) {
+                const std::string error = "GAME START FAILED; EXIT RESUME RETAINED";
+                statusBanner_ = error;
+                kit2d::logWarning(error.c_str());
+                emulationHost_.unloadCore();
+                return;
+            }
+            std::string consumeError;
+            if (!savesForCore(activeCoreId_).deleteResumeState(selectedConsole_, activeGame_->identity.gameId, activeCoreId_, &consumeError)) {
+                if (!result.error.empty()) result.error += "; ";
+                result.error += consumeError;
+            }
             platform_.setAudioPaused(false);
             libraryIndex_->recordPlayed(activeGame_->identity.gameId,
                 std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count(), activeGame_->resumeAvailable);
             libraryIndex_->saveIndex();
             lastPresentedFrame_ = 0;
             setRootScreen(TvScreen::Playing);
-            emulationHost_.start();
             statusBanner_ = result.error;
+            if (!result.error.empty()) kit2d::logWarning(result.error.c_str());
             if (loadingBackgrounded_) {
                 emulationHost_.pause(); platform_.setAudioPaused(true); pushScreen(TvScreen::PauseMenu);
             }

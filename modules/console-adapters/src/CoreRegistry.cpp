@@ -196,7 +196,7 @@ std::vector<CoreDescriptor> CoreRegistry::coresForConsole(ConsoleId console) con
     return result;
 }
 
-CoreRegistry CoreRegistry::createDefaultPhase0() {
+CoreRegistry CoreRegistry::createDefaultPhase0(bool privateGenesisPrototype) {
     CoreRegistry registry;
     registry.registerAdapter(std::make_unique<NesAdapter>());
 
@@ -214,7 +214,7 @@ CoreRegistry CoreRegistry::createDefaultPhase0() {
 
     for (const auto console : {ConsoleId::Snes, ConsoleId::Genesis, ConsoleId::GameBoy,
          ConsoleId::GameBoyColor, ConsoleId::Gba, ConsoleId::PlayStation, ConsoleId::N64})
-        registry.registerAdapter(std::make_unique<StandardConsoleAdapter>(console));
+        registry.registerAdapter(std::make_unique<StandardConsoleAdapter>(console, privateGenesisPrototype));
     const auto add = [&](ConsoleId console, const char* id, const char* name, const char* library, const char* license) {
         CoreDescriptor core;
         core.console = console; core.coreId = id; core.displayName = name;
@@ -223,6 +223,8 @@ CoreRegistry CoreRegistry::createDefaultPhase0() {
     };
     add(ConsoleId::Snes, "supafaust", "Supafaust", "mednafen_supafaust_libretro", "GPL-2.0-or-later");
     add(ConsoleId::Genesis, "ares_md", "ares Mega Drive", "ares_md_libretro", "ISC");
+    if (privateGenesisPrototype)
+        add(ConsoleId::Genesis, "clownmdemu", "ClownMDEmu (PRIVATE PROTOTYPE)", "clownmdemu_libretro", "AGPL-3.0-or-later");
     add(ConsoleId::GameBoy, "mgba-gb", "mGBA", "mgba_libretro", "MPL-2.0");
     add(ConsoleId::GameBoyColor, "mgba-gbc", "mGBA", "mgba_libretro", "MPL-2.0");
     add(ConsoleId::Gba, "mgba", "mGBA", "mgba_libretro", "MPL-2.0");

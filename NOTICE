@@ -1,22 +1,43 @@
 RetroBlast
 Copyright (C) 2026 Deyan Rizov and RetroBlast contributors
 
-RetroBlast's original source code is licensed under the GNU General Public
-License, version 2 only (GPL-2.0-only).
-The full license is in LICENSE. The software is provided WITHOUT ANY WARRANTY.
+Owner-controlled original RetroBlast code and documentation are licensed under
+the MIT License in LICENSE, with the copyright holder's authorization dated
+2026-12-23. This includes RetroBlast's original ares libretro adapter, not the
+upstream ares engine. The software is provided WITHOUT ANY WARRANTY.
+Previous releases retain their previously granted rights.
 
 Bundled emulator cores and third-party libraries retain their own copyrights
 and license terms. This grant does not replace those upstream licenses.
 See docs/LICENSES.md, licenses/, and cmake/cores.json for notices, component
-licenses, source repositories and exact core revisions.
+licenses, source repositories and exact core revisions. MIT does not replace
+the copyleft terms applicable to a combined application binary.
 
-Redistribution, modification and commercial sale are allowed under the
-applicable licenses. Recipients retain the same rights. Distribute the complete
+ClownMDEmu (AGPL-3.0-or-later) is an opt-in, local-only Android Debug prototype
+enabled with -PgenesisPrototype=true, not an ordinary release dependency.
+Default/release Android builds and Apple/desktop retain ares without ClownMDEmu.
+Prototype mode disables Android Release variants and is restricted to Android
+Debug builds. The user authorized private prototype testing, not distribution.
+An Android combined work containing ClownMDEmu would require compliance
+with AGPLv3 and compatible GPLv3 combination terms, not an all-MIT binary grant.
+RELEASE BLOCKER: the current compiled GLideN64 component grants GPL version 2
+without an "or later" option. No permission to combine that component with
+AGPLv3 has been established. Do not publicly distribute the prototype or submit
+it to stores; local testing and technical build guards do not clear this gate.
+See docs/GPLV2-MIGRATION.md for the pinned evidence and remaining audit limits.
+
+The MIT, GPL and AGPL licenses permit commercial sales when their conditions
+are met. This does not authorize an incompatible combination or a
+non-commercial-only core. Recipients retain their applicable rights. Publish the complete
 Corresponding Source matching each binary release, including changes and build
 scripts; a link to an unrelated or newer GitHub revision is not sufficient.
 
 No commercial games or proprietary console BIOS images are included.
 PCSX-ReARMed provides an HLE BIOS fallback with game-dependent compatibility.
-Release signing private keys, passwords and analytics credentials are not
-licensed source code and must not be published. Include usable build instructions
-and non-secret configuration examples. See docs/LICENSES.md for release guidance.
+Release signing private keys and passwords normally remain private. Supply
+usable unsigned/developer-signed rebuild instructions and placeholder analytics
+configuration. Client analytics identifiers are not true secrets. Where
+GPLv3/AGPLv3 section 6 requires Installation Information, supply what is needed
+to install and execute modified versions; do not assume all authorization/key
+information can always be withheld. Store terms and Apple/GPL compatibility
+require separate review; neither store publication nor approval is implied.

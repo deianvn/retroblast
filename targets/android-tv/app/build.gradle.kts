@@ -6,6 +6,7 @@ val kit2dAndroidJava = rootProject.file("../../.deps/kit2d-android/java")
 val kit2dProguard = rootProject.file("../../.deps/kit2d-android/kit2d-events.pro")
 val androidAbis = listOf("arm64-v8a", "armeabi-v7a")
 val emulatorCoreJniLibs = layout.buildDirectory.dir("generated/emulatorCores")
+val genesisPrototype = providers.gradleProperty("genesisPrototype").map { it.toBooleanStrict() }.getOrElse(false)
 
 android {
     namespace = "com.retroblast.tv"
@@ -18,6 +19,8 @@ android {
         targetSdk = 35
         versionCode = 1
         versionName = "0.2.0"
+        manifestPlaceholders["retroblastLabel"] =
+            if (genesisPrototype) "@string/app_name_private" else "@string/app_name"
 
         ndk {
             abiFilters += androidAbis
@@ -29,10 +32,18 @@ android {
                     "-DANDROID_STL=c++_shared",
                     "-DRETROBLAST_BUILD_FCEUMM=ON",
                     "-DRETROBLAST_BUILD_TESTS=OFF",
-                    "-DRETROBLAST_BUILD_ADDITIONAL_CORES=OFF"
+                    "-DRETROBLAST_BUILD_ADDITIONAL_CORES=OFF",
+                    "-DRETROBLAST_ANDROID_GENESIS_PROTOTYPE=${if (genesisPrototype) "ON" else "OFF"}"
                 )
             }
         }
+    }
+
+    androidComponents.beforeVariants(androidComponents.selector().withBuildType("release")) {
+        if (genesisPrototype) it.enable = false
+    }
+    if (genesisPrototype) {
+        logger.warn("LOCAL-ONLY GENESIS PROTOTYPE: release variants disabled; distribution licensing is not cleared.")
     }
 
     sourceSets {
@@ -64,6 +75,7 @@ android {
         }
         release {
             isMinifyEnabled = false
+            proguardFiles("proguard-rules.pro")
             if (kit2dProguard.exists()) {
                 proguardFiles(
                     getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -96,6 +108,7 @@ val prepareEmulatorCoreAbis = androidAbis.map { abi ->
     tasks.register<Exec>("prepareEmulatorCores" + abi.replace("-", "").replaceFirstChar { it.uppercase() }) {
         workingDir(rootProject.file("../.."))
         inputs.file(rootProject.file("../../cmake/cores.json"))
+        inputs.property("genesisPrototype", genesisPrototype)
         inputs.dir(rootProject.file("../../cores/ares-md"))
         inputs.file(rootProject.file("../../scripts/build_cores.py"))
         inputs.file(rootProject.file("../../scripts/build_mupen_next.py"))
@@ -108,11 +121,13 @@ val prepareEmulatorCoreAbis = androidAbis.map { abi ->
         inputs.dir(rootProject.file("../../licenses"))
         outputs.dir(emulatorCoreJniLibs.map { it.dir(abi) })
         doFirst {
-            commandLine("python3", "scripts/build_cores.py", "--platform", "android",
+            val command = mutableListOf("python3", "scripts/build_cores.py", "--platform", "android",
                 "--abi", abi,
                 "--ndk", androidComponents.sdkComponents.sdkDirectory.get().asFile.resolve("ndk/${android.ndkVersion}").absolutePath,
                 "--build-dir", if (abi == "arm64-v8a") "build/android-cores" else "build/android-cores/$abi",
                 "--output-dir", emulatorCoreJniLibs.get().dir(abi).asFile.absolutePath)
+            if (genesisPrototype) command += "--include-private-prototype-cores"
+            commandLine(command)
         }
     }
 }
@@ -120,3 +135,23 @@ val prepareEmulatorCores by tasks.registering {
     dependsOn(prepareEmulatorCoreAbis)
 }
 tasks.named("preBuild") { dependsOn(prepareEmulatorCores) }
+val verifyCorePackaging by tasks.registering {
+    dependsOn(prepareEmulatorCores)
+    doLast {
+        if (!genesisPrototype) {
+            val forbidden = fileTree(emulatorCoreJniLibs).matching {
+                include("**/*clownmdemu*.so")
+            }.files
+            check(forbidden.isEmpty()) {
+                "Uncleared prototype core remains in ordinary build inputs: $forbidden"
+            }
+        }
+    }
+}
+tasks.named("preBuild") { dependsOn(verifyCorePackaging) }
+prepareLicenseAssets.configure {
+    dependsOn(prepareEmulatorCores)
+    from(emulatorCoreJniLibs.map { it.dir("arm64-v8a/licenses") }) {
+        include("clownmdemu/**")
+    }
+}

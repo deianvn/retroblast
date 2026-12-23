@@ -47,9 +47,9 @@ void TvFrontendApp::refreshLoadHistory() {
     };
     const auto recentFocus = focusedId(loadEntries_, loadSelectionIndex_);
     const auto archiveFocus = focusedId(archivedEntries_, archiveSelectionIndex_);
-    loadEntries_ = saveManager_->listSaveStateSlots(selectedConsole_, activeGame_->identity.gameId);
+    loadEntries_ = savesForCore(activeCoreId_).listSaveStateSlots(selectedConsole_, activeGame_->identity.gameId);
     std::string error;
-    archivedEntries_ = saveManager_->listArchivedSaveStates(selectedConsole_, activeGame_->identity.gameId, &error);
+    archivedEntries_ = savesForCore(activeCoreId_).listArchivedSaveStates(selectedConsole_, activeGame_->identity.gameId, &error);
     if (!error.empty()) statusBanner_ = error;
     if (selectedConsole_ == adapters::ConsoleId::PlayStation || selectedConsole_ == adapters::ConsoleId::N64) {
         const auto incompatible = [&](const auto& entry) { return entry.coreId != activeCoreId_; };
@@ -143,8 +143,8 @@ void TvFrontendApp::commitSaveName() {
     if (!activeGame_) return;
     std::string error;
     const bool success = saveDialog_.archived
-        ? saveManager_->renameArchivedSaveState(selectedConsole_, activeGame_->identity.gameId, saveDialog_.entry.slotIndex, saveDialog_.name, &error)
-        : saveManager_->archiveSaveState(selectedConsole_, activeGame_->identity.gameId, saveDialog_.entry.slotIndex, saveDialog_.name, &error);
+        ? savesForCore(activeCoreId_).renameArchivedSaveState(selectedConsole_, activeGame_->identity.gameId, saveDialog_.entry.slotIndex, saveDialog_.name, &error)
+        : savesForCore(activeCoreId_).archiveSaveState(selectedConsole_, activeGame_->identity.gameId, saveDialog_.entry.slotIndex, saveDialog_.name, &error);
     if (!success) { statusBanner_ = error; return; }
     if (lastSavedEntry_ && lastSavedEntry_->gameId == saveDialog_.entry.gameId && lastSavedEntry_->slotIndex == saveDialog_.entry.slotIndex)
         lastSavedEntry_->archiveName = saveDialog_.name;
@@ -203,7 +203,7 @@ void TvFrontendApp::handleSaveDialogInput(const platform::PlatformUiEvent& ev) {
     } else if (saveDialog_.mode == Mode::Delete) {
         if (saveDialog_.action == 0) { closeSaveDialog(); return; }
         std::string error;
-        if (!saveManager_->deleteSaveState(selectedConsole_, saveDialog_.entry.gameId, saveDialog_.entry.slotIndex, &error)) {
+        if (!savesForCore(activeCoreId_).deleteSaveState(selectedConsole_, saveDialog_.entry.gameId, saveDialog_.entry.slotIndex, &error)) {
             statusBanner_ = error; return;
         }
         if (lastSavedEntry_ && lastSavedEntry_->gameId == saveDialog_.entry.gameId && lastSavedEntry_->slotIndex == saveDialog_.entry.slotIndex) lastSavedEntry_.reset();
@@ -211,7 +211,7 @@ void TvFrontendApp::handleSaveDialogInput(const platform::PlatformUiEvent& ev) {
         closeSaveDialog();
         refreshLoadHistory();
         if (activeGame_) {
-            const bool available = saveManager_->hasAnySaveState(selectedConsole_, activeGame_->identity.gameId);
+            const bool available = savesForCore(activeCoreId_).hasAnySaveState(selectedConsole_, activeGame_->identity.gameId);
             for (auto game : libraryIndex_->gamesForConsole(selectedConsole_)) {
                 if (game.identity.gameId != activeGame_->identity.gameId) continue;
                 game.resumeAvailable = available;

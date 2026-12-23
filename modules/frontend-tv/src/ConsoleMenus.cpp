@@ -5,6 +5,7 @@
 #include "retroblast/host/MockNesCore.hpp"
 #include "retroblast/platform/PlatformPaths.hpp"
 #include "retroblast/storage/AtomicFile.hpp"
+#include "retroblast/input/RemoteController.hpp"
 
 #include <algorithm>
 #include <iomanip>
@@ -66,19 +67,39 @@ void TvFrontendApp::handleEmulatorSettingsInput(const platform::PlatformUiEvent&
     using platform::UiCommand;
     if (ev.command == UiCommand::Back) { popScreen(); return; }
     const bool ps1 = selectedConsole_ == adapters::ConsoleId::PlayStation;
-    if (ps1 && (ev.command == UiCommand::Up || ev.command == UiCommand::Down)) { emulatorSettingsIndex_ = 1 - emulatorSettingsIndex_; return; }
+    const bool genesis = selectedConsole_ == adapters::ConsoleId::Genesis && registry_.findCore("clownmdemu");
+    const int visibilityIndex = ps1 || genesis ? 2 : 1;
+    const int count = visibilityIndex + 1;
+    if (ev.command == UiCommand::Up || ev.command == UiCommand::Down) {
+        emulatorSettingsIndex_ = (emulatorSettingsIndex_ + (ev.command == UiCommand::Up ? count - 1 : 1)) % count;
+        return;
+    }
     if (ev.command != UiCommand::Left && ev.command != UiCommand::Right && ev.command != UiCommand::Menu && ev.command != UiCommand::Select) return;
     auto updated = *emulatorSettings_;
-    if (ps1 && emulatorSettingsIndex_ == 1) {
-        const std::string choices[] {"auto", "mednafen_psx", "pcsx_rearmed"};
+    if (emulatorSettingsIndex_ == visibilityIndex) {
+        updated.setHideVirtualControllers(ev.command == UiCommand::Menu || !updated.hideVirtualControllers());
+        std::string error;
+        if (!updated.save(&error)) { statusBanner_ = "SETTINGS SAVE FAILED: " + error; return; }
+        *emulatorSettings_ = std::move(updated);
+        platform_.setHideVirtualControllers(emulatorSettings_->hideVirtualControllers());
+        statusBanner_ = emulatorSettings_->hideVirtualControllers() ? "VIRTUAL CONTROLLERS HIDDEN" : "VIRTUAL CONTROLLERS SHOWN";
+        return;
+    }
+    if ((ps1 || genesis) && emulatorSettingsIndex_ == 1) {
+        const std::vector<std::string> choices = ps1
+            ? std::vector<std::string>{"auto", "mednafen_psx", "pcsx_rearmed"}
+            : std::vector<std::string>{"auto", "clownmdemu", "ares_md"};
         int index = 0;
-        for (int i = 0; i < 3; ++i) if (updated.ps1Core() == choices[i]) index = i;
+        const auto& preference = ps1 ? updated.ps1Core() : updated.genesisCore();
+        for (int i = 0; i < 3; ++i) if (preference == choices[i]) index = i;
         index = ev.command == UiCommand::Menu ? 0 : (index + (ev.command == UiCommand::Left ? 2 : 1)) % 3;
-        updated.setPs1Core(choices[index]);
+        if (ps1) updated.setPs1Core(choices[index]);
+        else updated.setGenesisCore(choices[index]);
         std::string error;
         if (!updated.save(&error)) { statusBanner_ = error; return; }
         *emulatorSettings_ = std::move(updated);
-        statusBanner_ = "PS1 CORE PREFERENCE SAVED";
+        gameListIndex_ = gameListScroll_ = 0;
+        statusBanner_ = ps1 ? "PS1 CORE PREFERENCE SAVED" : "GENESIS CORE SAVED / CORE SAVES ARE SEPARATE";
         return;
     }
     if (ev.command == UiCommand::Select) return;
@@ -94,7 +115,8 @@ void TvFrontendApp::handleEmulatorSettingsInput(const platform::PlatformUiEvent&
         ? std::vector<adapters::ConsoleId>(adapters::kGameBoyConsoles.begin(), adapters::kGameBoyConsoles.end())
         : std::vector<adapters::ConsoleId>{selectedConsole_};
     for (const auto console : consoles) {
-        if (!saveManager_->pruneConsoleSaveStates(console, emulatorSettings_->saveLimit(console), &error)) {
+        const auto* core = selectedCore();
+        if (!savesForCore(core ? core->coreId : std::string{}).pruneConsoleSaveStates(console, emulatorSettings_->saveLimit(console), &error)) {
             statusBanner_ = error; return;
         }
     }
@@ -104,12 +126,22 @@ void TvFrontendApp::handleEmulatorSettingsInput(const platform::PlatformUiEvent&
 void TvFrontendApp::renderEmulatorSettings(kit2d::Graphics& g, int w, int h) {
     BitmapFont::drawText(g, std::string(adapters::consoleMenuName(selectedConsole_)) + " / SETTINGS", 64, 42, 241, 245, 249);
     menuRow(g, w, 144, "SAVE HISTORY LIMIT (PER GAME)", std::to_string(emulatorSettings_->saveLimit(selectedConsole_)), emulatorSettingsIndex_ == 0);
+    const bool coreChoice = selectedConsole_ == adapters::ConsoleId::PlayStation ||
+        (selectedConsole_ == adapters::ConsoleId::Genesis && registry_.findCore("clownmdemu"));
+    menuRow(g, w, coreChoice ? 292 : 218, "HIDE VIRTUAL CONTROLLERS",
+        emulatorSettings_->hideVirtualControllers() ? "ON" : "OFF", emulatorSettingsIndex_ == (coreChoice ? 2 : 1));
     if (selectedConsole_ == adapters::ConsoleId::PlayStation) {
         const auto& preference = emulatorSettings_->ps1Core();
         const std::string name = preference == "auto" ? "AUTO" : preference == "mednafen_psx" ? "BEETLE PSX" : "PCSX-REARMED";
         menuRow(g, w, 218, "PS1 CORE", name, emulatorSettingsIndex_ == 1);
-        BitmapFont::drawParagraph(g, "AUTO: BEETLE WITH LOCAL BIOS; PCSX FOR HLE OR LOWER-END ANDROID. SAVE STATES REQUIRE THEIR ORIGINAL CORE.", 64, 300, w - 128, 3, 148, 163, 184);
-    } else BitmapFont::drawText(g, "DEFAULT: 20. OLDEST SAVES ROTATE OUT.", 64, 218, 148, 163, 184);
+        BitmapFont::drawParagraph(g, "AUTO: BEETLE WITH LOCAL BIOS; PCSX FOR HLE OR LOWER-END ANDROID. SAVE STATES REQUIRE THEIR ORIGINAL CORE.", 64, 374, w - 128, 3, 148, 163, 184);
+    } else if (selectedConsole_ == adapters::ConsoleId::Genesis && registry_.findCore("clownmdemu")) {
+        const auto& preference = emulatorSettings_->genesisCore();
+        const std::string name = preference == "auto" ? "AUTO (CLOWNMDEMU)" :
+            preference == "clownmdemu" ? "CLOWNMDEMU" : "ARES MEGA DRIVE";
+        menuRow(g, w, 218, "GENESIS CORE", name, emulatorSettingsIndex_ == 1);
+        BitmapFont::drawParagraph(g, "PRIVATE PROTOTYPE. EACH CORE HAS SEPARATE SAVES. EXISTING ARES PROGRESS IS NOT CONVERTED OR OVERWRITTEN.", 64, 374, w - 128, 3, 148, 163, 184);
+    } else BitmapFont::drawText(g, "CONTROLLER VISIBILITY IS GLOBAL. DEFAULT: ON.", 64, 300, 148, 163, 184);
     BitmapFont::drawText(g, "LEFT/RIGHT: LIMIT  MENU: RESET  BACK: RETURN", 64, h - 82, 148, 163, 184);
 }
 
@@ -121,15 +153,26 @@ void TvFrontendApp::dispatchControllerEvent(const input::WizardCaptureEvent& eve
             mappingWizard_.handleEvent(event);
         }
         if (!navigationController_ && event.pressed && event.control.kind == input::PhysicalControlKind::Button) {
-            const auto device = deviceRegistry_.findIdentity(event.sourceDeviceId);
-            if (device && device->kind == input::ControllerKind::Gamepad) {
+            const auto device = event.sourceDeviceId == input::kTvRemoteController
+                ? std::optional{input::tvRemoteController()} : deviceRegistry_.findIdentity(event.sourceDeviceId);
+            if (device && (device->kind == input::ControllerKind::Gamepad || device->kind == input::ControllerKind::TvRemote)) {
                 navigationController_ = *device;
-                navigationWizard_.begin(*device, deviceRegistry_.stateOf(device->runtimeId));
+                navigationWizard_.begin(*device, device->runtimeId == input::kTvRemoteController ?
+                    input::DeviceLiveState{} : deviceRegistry_.stateOf(device->runtimeId));
             }
-            return;
+            if (event.sourceDeviceId != input::kTvRemoteController) return;
         }
         if (navigationController_) {
-            navigationWizard_.handleEvent(event, deviceRegistry_.stateOf(navigationController_->runtimeId));
+            const bool remote = navigationController_->runtimeId == input::kTvRemoteController;
+            const bool back = event.control == input::remoteKeyControl(input::RemoteKey::Back) ||
+                event.control == input::remoteKeyControl(input::RemoteKey::Escape);
+            if (remote && event.sourceDeviceId == input::kTvRemoteController && back &&
+                !event.pressed && navigationWizard_.holdProgress() < 1.0) {
+                leaveNavigationSetup();
+                return;
+            }
+            navigationWizard_.handleEvent(event, remote ? platform_.remoteNavigationState() :
+                deviceRegistry_.stateOf(navigationController_->runtimeId));
             if (navigationWizard_.completed()) finishNavigationSetup();
         }
     } else if (currentScreen_ == TvScreen::ControlsWizard) {
@@ -140,6 +183,10 @@ void TvFrontendApp::dispatchControllerEvent(const input::WizardCaptureEvent& eve
 }
 
 const adapters::CoreDescriptor* TvFrontendApp::selectedCore() const {
+    if (selectedConsole_ == adapters::ConsoleId::Genesis && registry_.findCore("clownmdemu")) {
+        const auto& preference = emulatorSettings_->genesisCore();
+        if (preference != "auto") return registry_.findCore(preference);
+    }
     if (selectedConsole_ != adapters::ConsoleId::PlayStation) return registry_.defaultCoreForConsole(selectedConsole_);
     const auto& preference = emulatorSettings_->ps1Core();
     if (preference != "auto") return registry_.findCore(preference);

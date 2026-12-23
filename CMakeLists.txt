@@ -20,6 +20,10 @@ endif()
 option(RETROBLAST_BUILD_FCEUMM "Build bundled libretro-fceumm NES core" ON)
 option(RETROBLAST_BUILD_TESTS "Build RetroBlast unit and integration tests" ON)
 option(RETROBLAST_TVOS_EMBEDDED_FRAMEWORKS "Package libretro cores as embedded frameworks on tvOS" OFF)
+option(RETROBLAST_ANDROID_GENESIS_PROTOTYPE "Enable uncleared local-only ClownMDEmu prototype" OFF)
+if(RETROBLAST_ANDROID_GENESIS_PROTOTYPE AND (NOT ANDROID OR NOT CMAKE_BUILD_TYPE STREQUAL "Debug"))
+    message(FATAL_ERROR "ClownMDEmu prototype is restricted to local Android Debug builds; release licensing is not cleared.")
+endif()
 
 if(CMAKE_SYSTEM_NAME STREQUAL "tvOS" AND NOT RETROBLAST_TVOS_EMBEDDED_FRAMEWORKS)
     option(RETROBLAST_STATIC_CORES "Link bundled libretro cores statically" ON)
@@ -112,6 +116,8 @@ target_include_directories(retroblast_console_adapters PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/modules/console-adapters/include"
 )
 target_link_libraries(retroblast_console_adapters PUBLIC libretro_headers)
+target_compile_definitions(retroblast_console_adapters PUBLIC
+    RETROBLAST_ANDROID_GENESIS_PROTOTYPE=$<BOOL:${RETROBLAST_ANDROID_GENESIS_PROTOTYPE}>)
 retroblast_enable_warnings(retroblast_console_adapters)
 
 # -----------------------------------------------------------------------------
@@ -194,6 +200,7 @@ add_library(retroblast_platform STATIC
     modules/platform/src/TvPlatform.cpp
     modules/platform/src/ControllerInput.cpp
     modules/platform/src/KeyboardInput.cpp
+    modules/platform/src/RemoteInput.cpp
 )
 if(CMAKE_SYSTEM_NAME STREQUAL "tvOS")
     target_sources(retroblast_platform PRIVATE targets/tvos/TvOsStorageBridge.mm)
@@ -345,6 +352,11 @@ if(RETROBLAST_BUILD_TESTS)
         )
     endif()
 
+    retroblast_add_test(retroblast_status_tests tests/StatusMessageTests.cpp)
+    target_include_directories(retroblast_status_tests PRIVATE modules/frontend-tv/include)
+    retroblast_add_test(retroblast_platform_tests tests/TvPlatformInputTests.cpp)
+    target_link_libraries(retroblast_platform_tests PRIVATE retroblast_platform)
+    kit2d_headless_test(retroblast_platform_tests)
     retroblast_add_test(retroblast_frontend_tests tests/FrontendUiTests.cpp)
     target_link_libraries(retroblast_frontend_tests PRIVATE
         retroblast_frontend_tv

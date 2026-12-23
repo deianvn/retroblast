@@ -11,12 +11,89 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.provider.Settings;
 import android.util.Log;
+import android.view.InputDevice;
+import android.view.KeyEvent;
 import android.widget.Toast;
+import java.util.ArrayDeque;
+import java.util.HashSet;
+import java.util.Locale;
+import java.util.Set;
 import org.kit2d.Kit2DActivity;
 
 public final class RetroBlastTvActivity extends Kit2DActivity {
     private static final String TAG = "RetroBlast";
     private static final int REQUEST_ROM_STORAGE = 1001;
+    private volatile boolean customRemoteInput;
+    private final ArrayDeque<Long> remoteKeys = new ArrayDeque<>();
+    private final Set<Integer> heldRemoteKeys = new HashSet<>();
+    private final Set<Integer> forwardedRemoteKeys = new HashSet<>();
+
+    public synchronized void setCustomRemoteInput(boolean enabled) {
+        if (customRemoteInput && !enabled) releaseRemoteKeys();
+        customRemoteInput = enabled;
+    }
+
+    public synchronized long[] consumeRemoteKeys() {
+        long[] events = new long[remoteKeys.size()];
+        for (int i = 0; i < events.length; ++i) events[i] = remoteKeys.removeFirst();
+        return events;
+    }
+
+    private synchronized void releaseRemoteKeys() {
+        remoteKeys.clear();
+        for (int key : heldRemoteKeys) remoteKeys.addLast((long) key << 1);
+        heldRemoteKeys.clear();
+    }
+
+    private static boolean isRemoteKey(KeyEvent event) {
+        InputDevice device = event.getDevice();
+        if (device == null || device.supportsSource(InputDevice.SOURCE_JOYSTICK)) return false;
+        boolean virtual = device.getName().toLowerCase(Locale.ROOT).contains("virtual");
+        if (!virtual && (device.supportsSource(InputDevice.SOURCE_GAMEPAD) ||
+                device.getKeyboardType() == InputDevice.KEYBOARD_TYPE_ALPHABETIC)) return false;
+        switch (event.getKeyCode()) {
+            case KeyEvent.KEYCODE_DPAD_UP: case KeyEvent.KEYCODE_DPAD_DOWN:
+            case KeyEvent.KEYCODE_DPAD_LEFT: case KeyEvent.KEYCODE_DPAD_RIGHT:
+            case KeyEvent.KEYCODE_DPAD_CENTER: case KeyEvent.KEYCODE_ENTER:
+            case KeyEvent.KEYCODE_NUMPAD_ENTER: case KeyEvent.KEYCODE_SPACE:
+            case KeyEvent.KEYCODE_BACK: case KeyEvent.KEYCODE_ESCAPE:
+            case KeyEvent.KEYCODE_MENU: case KeyEvent.KEYCODE_INFO:
+            case KeyEvent.KEYCODE_PROG_RED: case KeyEvent.KEYCODE_PROG_GREEN:
+            case KeyEvent.KEYCODE_PROG_YELLOW: case KeyEvent.KEYCODE_PROG_BLUE:
+            case KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (!isRemoteKey(event)) return super.dispatchKeyEvent(event);
+        final int key = event.getKeyCode();
+        final boolean down = event.getAction() == KeyEvent.ACTION_DOWN && !event.isCanceled();
+        if (!customRemoteInput || forwardedRemoteKeys.contains(key)) {
+            if (down) forwardedRemoteKeys.add(key);
+            else forwardedRemoteKeys.remove(key);
+            return super.dispatchKeyEvent(event);
+        }
+        if (event.getAction() != KeyEvent.ACTION_DOWN && event.getAction() != KeyEvent.ACTION_UP) return true;
+        if (down && event.getRepeatCount() > 0) return true;
+        synchronized (this) {
+            if (down) heldRemoteKeys.add(key);
+            else heldRemoteKeys.remove(key);
+            remoteKeys.addLast(((long) key << 1) | (down ? 1 : 0));
+        }
+        return true;
+    }
+
+    @Override
+    protected void onPause() {
+        releaseRemoteKeys();
+        for (int key : forwardedRemoteKeys) onNativeKeyUp(key);
+        forwardedRemoteKeys.clear();
+        super.onPause();
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {

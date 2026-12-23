@@ -116,6 +116,8 @@ std::string CoreStorageConfig::effectiveCoreRomsFolderUri(
     if (const auto custom = coreRomsFolder(coreId); custom.has_value()) {
         return *custom;
     }
+    if (coreId == "clownmdemu" && console == adapters::ConsoleId::Genesis)
+        if (const auto inherited = coreRomsFolder("ares_md")) return *inherited;
     return kitfs::Uri::fromLocalPath(layout_.romsDir(console)).toString(false);
 }
 

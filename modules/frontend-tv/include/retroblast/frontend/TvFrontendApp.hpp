@@ -1,4 +1,5 @@
 #pragma once
+#include "retroblast/frontend/StatusMessage.hpp"
 
 #include "retroblast/adapters/CoreRegistry.hpp"
 #include "retroblast/adapters/NesAdapter.hpp"
@@ -283,6 +284,8 @@ private:
     void openControlsWizardFromCurrentContext(input::DeviceRuntimeId sourceDeviceId = 0);
     void openCheatsFromCurrentContext();
     void saveActiveBatteryRam();
+    storage::StorageLayout storageForCore(const std::string& coreId) const;
+    storage::SaveManager savesForCore(const std::string& coreId) const;
     bool saveHistoryEntry();
     void resumeGameplay();
     void openLoadHistory();
@@ -422,7 +425,7 @@ private:
     std::string activeCoreId_;
     std::uint64_t lastPresentedFrame_ { 0 };
     host::VideoFrame scratchVideoFrame_;
-    std::string statusBanner_;
+    StatusMessage statusBanner_;
     bool running_ { false };
 };
 

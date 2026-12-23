@@ -1,5 +1,14 @@
 [
   {
+    "id": "clownmdemu",
+    "repository": "https://github.com/Clownacy/clownmdemu-libretro.git",
+    "revision": "a4e557c73258e890fd94542d88c6249d8d98ed75",
+    "library": "clownmdemu_libretro",
+    "license": "AGPL-3.0-or-later",
+    "platforms": ["android"],
+    "private_prototype": true
+  },
+  {
     "id": "ares_md",
     "repository": "https://github.com/ares-emulator/ares.git",
     "revision": "99a40a48677075c4b6b120ef69c656fe48fbed98",

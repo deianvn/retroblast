@@ -84,6 +84,12 @@ public:
         }
         if (step_ == 6) {
             if (event.pressed) {
+                if (device_.controllerTypeKey == "android_tv_remote" && held_.size() > 1) {
+                    candidate_.reset();
+                    waitingForNeutral_ = true;
+                    error_ = "Use one remote button for the menu hotkey.";
+                    return;
+                }
                 candidate_ = button;
                 holdStarted_ = now; // Every added button starts a full simultaneous hold.
             } else {

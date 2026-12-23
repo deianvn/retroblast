@@ -2,6 +2,7 @@
 #include "retroblast/adapters/ConsoleGroups.hpp"
 #include "retroblast/frontend/TvFrontendApp.hpp"
 #include "retroblast/input/KeyboardController.hpp"
+#include "retroblast/input/RemoteController.hpp"
 #include "retroblast/frontend/BitmapFont.hpp"
 #include "retroblast/frontend/ControllerDiagram.hpp"
 #include "retroblast/frontend/MenuListLayout.hpp"
@@ -86,6 +87,24 @@ void drawCard(
 
 std::int64_t nowUnixSeconds() {
     return static_cast<std::int64_t>(std::time(nullptr));
+}
+
+std::string saveSessionResume(host::LibretroHost& host, const storage::SaveManager& saves,
+    const storage::LibraryGameEntry& game, const std::string& coreId) {
+    std::string error;
+    storage::SaveStateRecord record;
+    record.coreState = host.serializeState(&error);
+    record.metadata.coreId = coreId;
+    record.metadata.coreVersion = host.coreVersion();
+    record.metadata.gameId = game.identity.gameId;
+    record.metadata.romSha256 = game.identity.contentSha256;
+    record.metadata.timestampUnix = nowUnixSeconds();
+    if (record.coreState.empty() || !saves.writeResumeState(game.identity.console, record, &error)) {
+        error = "EXIT RESUME SAVE FAILED: " + error;
+        kit2d::logWarning(error.c_str());
+        return error;
+    }
+    return {};
 }
 
 std::string truncateText(std::string_view text, std::size_t maxChars) {
@@ -187,7 +206,7 @@ kitfs::ui::BrowserController* TvFrontendApp::browserController() noexcept {
 
 bool TvFrontendApp::initialize(const LaunchOptions& options, std::string* errorOut) {
     options_ = options;
-    registry_ = adapters::CoreRegistry::createDefaultPhase0();
+    registry_ = adapters::CoreRegistry::createDefaultPhase0(RETROBLAST_ANDROID_GENESIS_PROTOTYPE);
 
     platform::TvPlatformConfig platCfg;
     platCfg.windowTitle = "RetroBlast TV";
@@ -207,7 +226,8 @@ bool TvFrontendApp::initialize(const LaunchOptions& options, std::string* errorO
 
     saveManager_ = std::make_unique<storage::SaveManager>(storageLayout_);
     emulatorSettings_ = std::make_unique<storage::EmulatorSettings>(storageLayout_);
-    emulatorSettings_->load();
+    if (!emulatorSettings_->load(errorOut)) return false;
+    platform_.setHideVirtualControllers(emulatorSettings_->hideVirtualControllers());
     cheatStore_ = std::make_unique<storage::CheatStore>(storageLayout_);
     profileStore_ = std::make_unique<storage::ProfileStore>(storageLayout_);
     coreStorageConfig_ = std::make_unique<storage::CoreStorageConfig>(storageLayout_);
@@ -217,7 +237,8 @@ bool TvFrontendApp::initialize(const LaunchOptions& options, std::string* errorO
     navigationProfiles_ = profileStore_->loadNavigationProfiles();
     inputRouter_.setNavigationProfiles(navigationProfiles_);
     platform_.setNavigationControlResolver([this](input::DeviceRuntimeId id, const input::PhysicalControl& control) -> std::optional<platform::UiCommand> {
-        const auto device = deviceRegistry_.findIdentity(id);
+        const auto device = id == input::kTvRemoteController
+            ? std::optional{input::tvRemoteController()} : deviceRegistry_.findIdentity(id);
         if (device && device->kind == input::ControllerKind::Keyboard) {
             if (currentScreen_ == TvScreen::AssignControllers) {
                 const auto mapping = profileMemory_.resolve(selectedConsole_, *device, activeGame_ ? activeGame_->identity.gameId : "");
@@ -237,6 +258,9 @@ bool TvFrontendApp::initialize(const LaunchOptions& options, std::string* errorO
         }
         const bool buttonInput = control.kind == input::PhysicalControlKind::Button;
         const auto button = control.button;
+        if (id == input::kTvRemoteController && currentScreen_ == TvScreen::Playing && buttonInput &&
+            profile->menuShortcut.size() == 1 && button == profile->menuShortcut.front())
+            return platform::UiCommand::Menu;
         if (buttonInput && button == profile->ok) return platform::UiCommand::Select;
         if (buttonInput && button == profile->back) return platform::UiCommand::Back;
         if (buttonInput && profile->menuShortcut.size() == 1 && button == profile->menuShortcut.front()) return platform::UiCommand::Menu;
@@ -430,7 +454,7 @@ void TvFrontendApp::scanAllConfiguredCoreFolders() {
                 core.coreId,
                 folderUri,
                 *adapter,
-                *saveManager_,
+                savesForCore(core.coreId),
                 false
             );
         }
@@ -471,6 +495,8 @@ int TvFrontendApp::run() {
             currentScreen_ == TvScreen::ControlsWizard && mappingWizard_.targetDevice().kind == input::ControllerKind::Keyboard &&
                 (mappingWizard_.state() != input::WizardState::Review || mappingWizard_.awaitingRelease())
                 ? platform::KeyboardInputMode::Capture : platform::KeyboardInputMode::Menus;
+        platform_.setRemoteNavigationEnabled(currentScreen_ == TvScreen::NavigationSetup ||
+            (!isTextEntryActive() && navigationFor(input::tvRemoteController())));
         const auto events = platform_.pollEvents(deviceRegistry_, isTextEntryActive(), keyboardMode);
         if (events.input.quitRequested || (!isLoading() && emulationHost_.isShutdownRequested())) {
             kit2d::logInfo(events.input.quitRequested ? "RetroBlast: frontend quit event received" :
@@ -581,6 +607,8 @@ int TvFrontendApp::run() {
 }
 
 void TvFrontendApp::shutdown() {
+    const bool saveStartedSession = !isLoading() && activeGame_ &&
+        (emulationHost_.state() == host::HostState::Running || emulationHost_.state() == host::HostState::GameLoadedPaused);
     cancelLoading_.store(true);
     if (loadingFuture_.valid()) {
         loadingFuture_.wait();
@@ -590,7 +618,11 @@ void TvFrontendApp::shutdown() {
     loadingInProgress_.store(false);
     if (emulationHost_.state() != host::HostState::Idle) {
         emulationHost_.pause();
-        saveActiveBatteryRam();
+        if (saveStartedSession) {
+            saveActiveBatteryRam();
+            const auto error = saveSessionResume(emulationHost_, savesForCore(activeCoreId_), *activeGame_, activeCoreId_);
+            if (!error.empty()) statusBanner_ = error;
+        }
         emulationHost_.unloadCore();
     }
     preparedRom_.reset();
@@ -667,7 +699,7 @@ void TvFrontendApp::openFileBrowser(
         std::string title = std::string(adapters::consoleDisplayName(*console)) + " / BROWSE FILES";
         std::string resolvedCoreId = browserContext_.targetCoreId;
         if (resolvedCoreId.empty()) {
-            if (const auto* defCore = registry_.defaultCoreForConsole(*console)) {
+            if (const auto* defCore = *console == selectedConsole_ ? selectedCore() : registry_.defaultCoreForConsole(*console)) {
                 resolvedCoreId = defCore->coreId;
             }
         }
@@ -837,7 +869,7 @@ bool TvFrontendApp::setCoreRomsFolderAndScan(
     for (const auto console : consoles) {
         const auto* targetCore = adapters::isGameBoyFamily(console) ? registry_.defaultCoreForConsole(console) : coreDesc;
         const auto scan = libraryIndex_->scanCoreFolder(fileSystem_, console, targetCore->coreId,
-            normalizedUri, *registry_.findAdapter(console), *saveManager_, true);
+            normalizedUri, *registry_.findAdapter(console), savesForCore(targetCore->coreId), true);
         if (!scan.succeeded) {
             libraryIndex_->saveIndex();
             if (errorOut) *errorOut = scan.errorMessage;
@@ -912,7 +944,7 @@ void TvFrontendApp::rescanCoreFolder(const std::string& coreId) {
         coreDesc->coreId,
         folderUri,
         *adapter,
-        *saveManager_,
+        savesForCore(coreId),
         /*replaceExistingForCore=*/true
     );
     if (!scan.succeeded && scan.authRequired) {
@@ -977,8 +1009,8 @@ void TvFrontendApp::handleBrowserDirectorySelected(kitfs::Resource directory) {
     std::string err;
     const std::string coreId = !browserContext_.targetCoreId.empty()
         ? browserContext_.targetCoreId
-        : (registry_.defaultCoreForConsole(selectedConsole_)
-               ? registry_.defaultCoreForConsole(selectedConsole_)->coreId
+        : (selectedCore()
+               ? selectedCore()->coreId
                : std::string {});
     if (coreId.empty()) {
         statusBanner_ = "NO TARGET CORE SELECTED";
@@ -1100,6 +1132,8 @@ void TvFrontendApp::dispatchControllerInputBatch(const std::vector<input::Wizard
     for (const auto& command : commands) {
         if (wizard && currentScreen_ != TvScreen::ControlsWizard) continue;
         if (capturingNavigation && (currentScreen_ != TvScreen::NavigationSetup || !command.fromRemoteOrKeyboard)) continue;
+        if (capturingNavigation && navigationController_ &&
+            command.sourceDeviceId == navigationController_->runtimeId) continue;
         if (wizard && !command.fromRemoteOrKeyboard) {
             if (currentScreen_ != TvScreen::ControlsWizard) continue;
             if (capturingController) continue;
@@ -1189,7 +1223,7 @@ void TvFrontendApp::handleConsoleLibraryInput(const platform::PlatformUiEvent& e
         break;
     case platform::UiCommand::Select: {
         if (consoleListIndex_ == consoleCount) {
-            openNavigationSetup(ev.fromRemoteOrKeyboard ? 0 : ev.sourceDeviceId);
+            openNavigationSetup(ev.sourceDeviceId);
             return;
         }
         const auto console = kLibraryConsoleOrder[static_cast<std::size_t>(consoleListIndex_)];
@@ -1216,11 +1250,22 @@ void TvFrontendApp::handleConsoleLibraryInput(const platform::PlatformUiEvent& e
 
 std::vector<storage::LibraryGameEntry> TvFrontendApp::currentGameList() const {
     if (currentScreen_ == TvScreen::ArchiveGames) return archiveGames_;
-    if (!adapters::isGameBoyFamily(selectedConsole_)) return libraryIndex_->gamesForConsole(selectedConsole_);
+    const bool genesis = selectedConsole_ == adapters::ConsoleId::Genesis;
+    if (!adapters::isGameBoyFamily(selectedConsole_) && !genesis) return libraryIndex_->gamesForConsole(selectedConsole_);
     std::vector<storage::LibraryGameEntry> games;
-    for (const auto console : adapters::kGameBoyConsoles) {
-        auto entries = libraryIndex_->gamesForConsole(console);
-        games.insert(games.end(), entries.begin(), entries.end());
+    if (genesis) {
+        games = libraryIndex_->gamesForConsole(selectedConsole_);
+        if (const auto* core = selectedCore()) {
+            std::stable_partition(games.begin(), games.end(), [&](const auto& game) { return game.coreId == core->coreId; });
+            for (auto& game : games)
+                if (game.coreId != core->coreId && !(game.coreId.empty() && core->coreId == "ares_md"))
+                    game.resumeAvailable = false;
+        }
+    } else {
+        for (const auto console : adapters::kGameBoyConsoles) {
+            auto entries = libraryIndex_->gamesForConsole(console);
+            games.insert(games.end(), entries.begin(), entries.end());
+        }
     }
     std::unordered_set<std::string> expandedArchives, seen;
     for (const auto& game : games)
@@ -1246,7 +1291,7 @@ void TvFrontendApp::handleConsoleGamesInput(const platform::PlatformUiEvent& ev)
         case platform::UiCommand::Right: gameActionIndex_ = (gameActionIndex_ + 1) % kRomActionCount; return;
         case platform::UiCommand::Select:
             if (gameActionIndex_ == 0) {
-                const auto* core = registry_.defaultCoreForConsole(selectedConsole_);
+                const auto* core = selectedCore();
                 openFileBrowser(selectedConsole_, core ? core->coreId : std::string{});
             } else {
                 const auto cores = registry_.coresForConsole(selectedConsole_);
@@ -2103,13 +2148,26 @@ void TvFrontendApp::openCheatsFromCurrentContext() {
     pushScreen(TvScreen::Cheats);
 }
 
+storage::StorageLayout TvFrontendApp::storageForCore(const std::string& coreId) const {
+    if (coreId == "clownmdemu")
+        return storage::StorageLayout::fromSplitRoots(
+            storageLayout_.persistentRoot / "core-data" / coreId, storageLayout_.cacheableRoot);
+    return storageLayout_;
+}
+
+storage::SaveManager TvFrontendApp::savesForCore(const std::string& coreId) const {
+    return storage::SaveManager(storageForCore(coreId));
+}
+
 void TvFrontendApp::saveActiveBatteryRam() {
     if (!activeGame_.has_value()) {
         return;
     }
     const auto ram = emulationHost_.readSaveRam();
     if (!ram.empty()) {
-        saveManager_->writeBatterySave(selectedConsole_, activeGame_->identity.gameId, ram);
+        std::string error;
+        if (!savesForCore(activeCoreId_).writeBatterySave(selectedConsole_, activeGame_->identity.gameId, ram, &error))
+            statusBanner_ = "BATTERY SAVE FAILED: " + error;
     }
 }
 
@@ -2137,7 +2195,7 @@ bool TvFrontendApp::saveHistoryEntry() {
     record.metadata.screenshotRgba = shot.rgbaPixels;
     record.coreState = std::move(coreState);
 
-    const auto entry = saveManager_->appendSaveState(selectedConsole_, std::move(record), emulatorSettings_->saveLimit(selectedConsole_), &err);
+    const auto entry = savesForCore(activeCoreId_).appendSaveState(selectedConsole_, std::move(record), emulatorSettings_->saveLimit(selectedConsole_), &err);
     if (!entry) {
         statusBanner_ = "SAVE STATE WRITE FAILED: " + err;
         return false;
@@ -2145,7 +2203,7 @@ bool TvFrontendApp::saveHistoryEntry() {
     libraryIndex_->recordPlayed(activeGame_->identity.gameId, nowUnixSeconds(), true);
     libraryIndex_->saveIndex();
     statusBanner_ = "SAVED NEW ENTRY " + std::to_string(*entry + 1);
-    const auto history = saveManager_->listSaveStateSlots(selectedConsole_, activeGame_->identity.gameId);
+    const auto history = savesForCore(activeCoreId_).listSaveStateSlots(selectedConsole_, activeGame_->identity.gameId);
     const auto saved = std::find_if(history.begin(), history.end(), [&](const auto& item) { return item.slotIndex == *entry; });
     if (saved != history.end()) lastSavedEntry_ = *saved;
     return true;
@@ -2156,7 +2214,7 @@ bool TvFrontendApp::loadQuickStateSlot(int slotIndex) {
         return false;
     }
     std::string err;
-    const auto record = saveManager_->readSaveState(
+    const auto record = savesForCore(activeCoreId_).readSaveState(
         selectedConsole_,
         activeGame_->identity.gameId,
         slotIndex,
@@ -2181,6 +2239,10 @@ void TvFrontendApp::exitGameToLibrary() {
     emulationHost_.pause();
     platform_.setAudioPaused(true);
     saveActiveBatteryRam();
+    if (activeGame_ && emulationHost_.state() == host::HostState::GameLoadedPaused) {
+        const auto error = saveSessionResume(emulationHost_, savesForCore(activeCoreId_), *activeGame_, activeCoreId_);
+        if (!error.empty()) statusBanner_ = error;
+    }
     emulationHost_.unloadRom();
     emulationHost_.unloadCore();
     preparedRom_.reset();
@@ -2246,7 +2308,7 @@ void TvFrontendApp::renderFrame() {
     if (!statusBanner_.empty()) {
         g.setColor(18, 36, 56, 235);
         g.fillRect({ 40, h - 48, w - 80, 40 });
-        BitmapFont::drawText(g, truncateText(statusBanner_, 92), 56, h - 42, 45, 212, 191);
+        BitmapFont::drawText(g, truncateText(statusBanner_.value(), 92), 56, h - 42, 45, 212, 191);
     }
 
     g.present();
@@ -2274,7 +2336,7 @@ void TvFrontendApp::renderConsoleLibrary(kit2d::Graphics& g, int w, int h) {
 void TvFrontendApp::renderConsoleGames(kit2d::Graphics& g, int w, int h) {
     BitmapFont::drawText(g, std::string(adapters::consoleMenuName(selectedConsole_)) + " / ROMS", 64, 42, 241, 245, 249);
 
-    const auto* defCore = registry_.defaultCoreForConsole(selectedConsole_);
+    const auto* defCore = selectedCore();
     std::string headerSub = "ROMS";
     if (defCore) {
         const std::string folderUri = coreStorageConfig_->effectiveCoreRomsFolderUri(

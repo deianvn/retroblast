@@ -29,6 +29,46 @@ loops are optimized while symbols, debug signing and debuggability are retained.
 Unoptimized native builds can fall behind even when an isolated release-built
 core runs in real time.
 
+## Local-only faster Genesis prototype
+
+ClownMDEmu is opt-in and **not cleared for public distribution or store submission**.
+Its AGPLv3 terms and the bundled GLideN64 GPLv2 wording require resolution before
+a combined release. Changing RetroBlast's original-code license is not clearance
+to change any upstream license.
+
+```sh
+cd targets/android-tv
+./gradlew --no-daemon --console=plain -PgenesisPrototype=true :app:assembleDebug
+```
+
+The APK is labelled **RetroBlast TV - PRIVATE PROTOTYPE**. Prototype mode disables
+Release variants, and CMake rejects it outside Android Debug builds. Omitting the
+property keeps ares and removes any previously staged prototype binary/notices.
+Neither Apple targets nor normal release builds include ClownMDEmu.
+
+In the prototype, **Sega Genesis → SETTINGS → GENESIS CORE** switches between
+Auto/ClownMDEmu and ares. Each core has separate battery and state histories;
+ClownMDEmu uses `core-data/clownmdemu/saves/`. Existing ares progress is retained,
+not silently migrated or overwritten. Select ares to resume that old progress.
+
+## One-shot exit resume
+
+From a running game, open **PAUSED**, highlight **CLOSE** and press OK to return
+to the library. Close and normal frontend shutdown save battery data plus one
+hidden resume for that game/core, not a visible Recent/Archive entry. Start that
+same game with the same core next time: it resumes automatically and removes the
+hidden file only after gameplay starts. Cancelling ROM loading or backing out of
+controller assignment leaves the resume intact.
+
+A corrupt, incompatible or rejected resume starts a fresh game with a status/log
+warning, without a blocking prompt. Rejected restoration recreates the core and
+reloads the ROM and stored battery data first. If the fresh launch itself fails,
+the hidden resume is retained. Manual **SAVE**, load-history checkpoints, Recent,
+Archive and existing battery progress are unchanged; old history is not deleted.
+ClownMDEmu resumes share its isolated `core-data/clownmdemu/saves/` root and never
+load into ares. Pause/background creates no visible history save; Android killing
+the process without a normal exit may prevent creation of a new exit resume.
+
 ## Local ROM storage access
 
 On launch, **ROM folder access** explains access to ROMs and ZIPs in shared TV
@@ -52,6 +92,19 @@ If the TV has no matching settings screen, RetroBlast reports that failure rathe
 than claiming access was enabled.
 
 ## Device verification
+
+For IR remote setup, open **RECONFIGURE NAVIGATION**, release the opening button,
+then hold and release each requested control for two seconds. A short Back cancels;
+a held Back is captured normally. Back can also be the in-game Menu hotkey.
+Home/Power/Volume/voice-assistant keys stay under Android control. Configuring the
+remote does not create another player-assignment device.
+
+**SETTINGS → HIDE VIRTUAL CONTROLLERS** defaults to **ON**. Any controller whose
+name contains `virtual` (case-insensitive) is kept for navigation only, not setup
+or player assignment. The global preference is saved and takes effect immediately;
+turn it Off to show these controllers again. Real gamepads are not filtered by
+their Linux `virtual` path.
+Transient status messages clear after five seconds.
 
 - Appears only in the Android TV Leanback launcher (`LEANBACK_LAUNCHER`).
 - Navigates Console Library, Game List, Controls Wizard, and Assignment screen via TV remote D-Pad/Select/Back AND Bluetooth gamepads.

@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">RetroBlast TV</string>
+    <string name="app_name_private">RetroBlast TV - PRIVATE PROTOTYPE</string>
     <string name="rom_storage_title">ROM folder access</string>
     <string name="rom_storage_explanation">Allow RetroBlast to list and read ROMs and ZIP archives in your TV storage. On Android 11 and newer, enable Allow access to manage all files on the next screen. Network sources and app-owned folders work without this permission.</string>
     <string name="rom_storage_settings">Open settings</string>

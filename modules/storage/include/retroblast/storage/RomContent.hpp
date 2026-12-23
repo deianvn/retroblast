@@ -25,5 +25,6 @@ struct PreparedRom {
 bool isZipRom(std::string_view filename);
 kitfs::Result<std::shared_ptr<RomArchive>> openRomArchive(const kitfs::Resource& resource, adapters::ConsoleId console);
 kitfs::Result<PreparedRom> prepareRomResource(const kitfs::Resource& resource, adapters::ConsoleId console,
-    std::string_view member = {}, bool requireFile = false, const std::shared_ptr<RomArchive>& archive = {});
+    std::string_view member = {}, bool requireFile = false, const std::shared_ptr<RomArchive>& archive = {},
+    bool normalizeGenesisSmd = false);
 } // namespace retroblast::storage

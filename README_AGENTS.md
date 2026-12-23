@@ -92,6 +92,30 @@ and opens its submenu, with ROMS initially selected. Back exits the frontend.
 
 ## Console submenu
 
+### Private Android Genesis prototype
+
+Only builds explicitly enabled with `-PgenesisPrototype=true` offer ClownMDEmu.
+They are labelled **PRIVATE PROTOTYPE** and are not cleared for public
+distribution or store submission. Ordinary Android, desktop and Apple builds
+retain ares; the prototype cannot be enabled in an Apple or Release build.
+
+Starting at **Sega Genesis → SETTINGS**, select **GENESIS CORE** with Up/Down.
+Left/Right or OK cycles **AUTO (CLOWNMDEMU)**, **CLOWNMDEMU**, and **ARES MEGA DRIVE**;
+Menu resets Auto. Back returns without changing another console's core.
+Then enter **ROMS** and launch a game normally. Existing Genesis controller
+profiles retain their logical A/B/C/X/Y/Z bindings.
+
+ClownMDEmu initially inherits the ares ROM folder unless its own source is set.
+Both cores support the existing MD/GEN/BIN/SMD/ZIP browser formats; SMD inputs
+are normalized in a temporary buffer/file without changing the source.
+Duplicate source entries are combined in the Genesis game list.
+
+Core saves are deliberately separate. ClownMDEmu battery saves, Recent states and
+Archive states live below `core-data/clownmdemu/saves/`; ares keeps its existing
+`saves/` paths. Old progress is not automatically converted. To use an ares state
+or battery save again, select **ARES MEGA DRIVE** first. Cancelling a core change
+does not convert or delete any save.
+
 These four entries appear in this order for a selected console:
 
 | Label | Purpose | Result |
@@ -272,6 +296,30 @@ Saving or canceling one section preserves the other section's mappings. A
 single-button menu hotkey is reserved; a combination's members remain available
 individually, while the complete menu combination is rejected as a game binding.
 
+## Controller visibility and status messages
+
+Android IR/key-based TV remotes can use **RECONFIGURE NAVIGATION** without
+appearing as extra gameplay controllers. Release the button that opened the
+screen, then hold each requested button for two seconds and release it. Holding
+Back records it; a short Back cancels. Keyboard Escape remains an emergency
+cancel. The final menu hotkey uses one remote button; Back may be reused when the
+remote has no Menu key. Android-reserved Home, Power, Volume and voice-assistant
+buttons are not captured. The profile is shared by Android key-based remotes;
+gamepad navigation remains per-controller, and physical keyboard input is not
+reclassified as IR input. Before a profile is saved, the existing default remote
+navigation remains active.
+
+In any console's **SETTINGS**, **HIDE VIRTUAL CONTROLLERS** is global and defaults
+to **ON**. Names containing `virtual` are matched case-insensitively and kept for
+navigation only, not mapping or player assignment. Their supported
+direction/OK/Back/Menu input still navigates the frontend. Left/Right or OK toggles
+the setting immediately; Menu resets it to On. Setting it Off restores those
+controllers without restarting. Bluetooth/USB gamepads are not filtered merely
+because their Linux path contains `virtual` or they have no vendor/product ID.
+
+Status-bar messages disappear five seconds after being set. Showing another
+message, including identical text, starts a new five-second lifetime.
+
 ## Keyboard controllers: two independent sections
 
 With a hardware keyboard connected, enter **<console> → CONFIGURE CONTROLLER**
@@ -403,11 +451,34 @@ remote Back/Menu also open it. Up/Down selects an entry.
 | CHEATS | OK | Manage cheat groups for the current game. |
 | `P<n> ANALOG: ON/OFF` | OK toggles; Left disables; Right enables | Appears for assigned gamepads with a complete saved stick mapping and an applicable console. Off blocks gameplay stick movement, including stick-to-D-pad and stick-driven game actions; physical D-pad/buttons/triggers remain usable. |
 | `DISC: <current>/<count>` | OK/Right next disc; Left previous | Appears when the loaded content exposes multiple discs, for example an M3U playlist. Changes while paused. |
-| CLOSE | OK | Save battery RAM, unload the game/core and return to SELECT CONSOLE. It does not create a new save state. |
+| CLOSE | OK | Save battery RAM and a hidden one-shot resume, unload the game/core and return to SELECT CONSOLE. No Recent/Archive entry is created. |
 
 Analog and Disc entries appear between Cheats and Close when applicable. Do not
 describe Close or another action by a fixed row number. RESET is not deletion of
 save files; SAVE is not a named-archive operation until the follow-up is chosen.
+
+### Hidden exit resume
+
+Starting screen: gameplay or PAUSED, with a game successfully started. Open
+PAUSED, highlight **CLOSE** and press OK, or quit the frontend normally. The app
+stores one hidden resume for that game and core. On the next start of that same
+game/core it restores the resume automatically, then deletes it only after
+gameplay starts successfully. Merely preparing a ROM, cancelling loading or
+backing out of controller assignment does not consume it.
+
+If that resume is corrupt, incompatible with the ROM/core version, or rejected by
+the emulator, the app starts fresh with a status/log warning and no prompt. A
+failed restore recreates the core and reloads the ROM and stored battery data;
+it never continues a partially restored emulator. If even the fresh ROM launch
+fails, the resume is retained. A failure to write or delete a resume is reported
+rather than silently claiming success.
+
+Hidden resumes are separate from **SAVE**, Recent and Archive and never create
+a visible checkpoint when restored. Pausing or backgrounding creates no visible
+save entry. Existing history is not cleaned up or reclassified. Battery saves,
+manual states and named archives retain their existing behavior. ClownMDEmu
+resumes use its isolated `core-data/clownmdemu/` storage, not ares storage.
+Abrupt process termination is not a normal exit and may prevent a new resume.
 
 ## LOAD: Recent and named Archive
 
@@ -570,7 +641,7 @@ storage root; the desktop default on macOS is:
 | `profiles/emulator_settings.rbcfg` | Retention limits and PS1 core preference. |
 | `profiles/video_<core>.rbcfg` | Display/core options. |
 | `saves/battery/<console>/<game>.srm` | Battery RAM / memory-card data. |
-| `saves/states/<console>/<game>/` | Recent and archived state bundles, with `archive.rbcfg` for named-archive membership. |
+| `saves/states/<console>/<game>/` | Recent and archived state bundles, with `archive.rbcfg` for named-archive membership; core-specific `.rbresume` files are hidden, single-use exit resumes. |
 
 An explicit data-directory override changes these locations. Android uses its app
 storage directories; tvOS separates persistent data from cacheable ROM/BIOS data.

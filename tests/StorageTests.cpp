@@ -497,15 +497,22 @@ void testRollingSaveHistoryAndEmulatorSettings() {
     RB_REQUIRE(settings.saveLimit(ConsoleId::Nes) == 20 && settings.saveLimit(ConsoleId::Snes) == 20, "Default limit is twenty");
     settings.setSaveLimit(ConsoleId::Nes, 3);
     settings.setSaveLimit(ConsoleId::Snes, 40);
+    RB_REQUIRE(settings.hideVirtualControllers(), "Virtual controllers are hidden by default");
+    settings.setHideVirtualControllers(false);
     RB_REQUIRE(settings.ps1Core() == "auto", "PS1 selection defaults to automatic");
     settings.setPs1Core("pcsx_rearmed");
     settings.setPs1Core("swanstation");
     RB_REQUIRE(settings.ps1Core() == "pcsx_rearmed", "Reject unregistered PS1 preferences");
+    settings.setGenesisCore("clownmdemu");
+    settings.setGenesisCore("unregistered");
+    RB_REQUIRE(settings.genesisCore() == "clownmdemu", "Reject invalid Genesis core preferences");
     RB_REQUIRE(settings.save(), "Persist per-emulator settings");
     EmulatorSettings restarted(layout);
     RB_REQUIRE(restarted.load() && restarted.saveLimit(ConsoleId::Nes) == 3 && restarted.saveLimit(ConsoleId::Snes) == 40,
         "Per-emulator limits survive restart");
     RB_REQUIRE(restarted.ps1Core() == "pcsx_rearmed", "PS1 core preference survives restart");
+    RB_REQUIRE(restarted.genesisCore() == "clownmdemu", "Genesis preference survives restart");
+    RB_REQUIRE(!restarted.hideVirtualControllers(), "Controller visibility preference survives restart");
     ProfileStore profiles(layout);
     NavigationProfile nav {"pad", "unique_pad", PhysicalButton::LeftStick, PhysicalButton::RightStick};
     nav.dpad = {PhysicalControl::fromAxis(PhysicalAxis::RightY,false), PhysicalControl::fromAxis(PhysicalAxis::RightY,true),
@@ -687,7 +694,105 @@ void testNamedArchiveAndSafeRotation() {
     std::filesystem::remove_all(root);
 }
 
+void testGenesisSmdNormalizationAndInheritedFolder() {
+    const auto root = std::filesystem::temp_directory_path() / "retroblast_genesis_smd";
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root);
+    const auto layout = StorageLayout::fromSingleRoot(root / "data");
+    CoreStorageConfig config(layout);
+    RB_REQUIRE(config.setCoreRomsFolder("ares_md", root.string()), "Set existing ares ROM folder");
+    RB_REQUIRE(config.effectiveCoreRomsFolderUri("clownmdemu", ConsoleId::Genesis) ==
+        config.effectiveCoreRomsFolderUri("ares_md", ConsoleId::Genesis), "Fast core inherits the source without changing ares config");
+    std::vector<std::uint8_t> decoded(32768);
+    std::copy_n("SEGA GENESIS    ", 16, decoded.begin() + 0x100);
+    decoded[0x211] = 0x5a;
+    std::vector<std::uint8_t> smd(decoded.size() + 512);
+    for (std::size_t i = 0; i < decoded.size(); ++i)
+        smd[512 + i / 16384 * 16384 + (i % 2 ? 0 : 8192) + i % 16384 / 2] = decoded[i];
+    kitfs::FileSystem fs;
+    auto resource = fs.localResource(root / "original.smd");
+    RB_REQUIRE(writeFileAtomic(root / "original.smd", smd.data(), smd.size()), "Create interleaved SMD fixture");
+    auto prepared = prepareRomResource(resource, ConsoleId::Genesis, {}, true, {}, true);
+    RB_REQUIRE(prepared && prepared->bytes == decoded && prepared->path().extension() == ".md",
+        "Fast core receives a normalized MD temporary file");
+    auto original = resource.readAll();
+    RB_REQUIRE(original && *original == smd, "Original SMD source remains unchanged");
+    const auto packed = retroblast::test::makeZip({{"inside/game.smd", smd, true}});
+    auto archive = fs.localResource(root / "collection.zip");
+    RB_REQUIRE(writeFileAtomic(root / "collection.zip", packed.data(), packed.size()), "Create zipped SMD fixture");
+    auto member = prepareRomResource(archive, ConsoleId::Genesis, "inside/game.smd", true, {}, true);
+    RB_REQUIRE(member && member->bytes == decoded && member->path().extension() == ".md",
+        "Zipped SMD members retain support in the new core");
+    std::filesystem::remove_all(root);
+}
+
+void testHiddenOneShotResumeStorage() {
+    const auto root = std::filesystem::current_path() / "build" / "resume-storage-test";
+    std::filesystem::remove_all(root);
+    const auto layout = StorageLayout::fromSingleRoot(root);
+    SaveManager saves(layout);
+    SaveStateRecord record;
+    record.metadata.gameId = "game-one";
+    record.metadata.coreId = "ares";
+    record.metadata.coreVersion = "1";
+    record.metadata.romSha256 = "rom-one";
+    record.coreState = {1, 2, 3};
+    RB_REQUIRE(saves.writeBatterySave(ConsoleId::Genesis, record.metadata.gameId, {4, 5}), "Seed independent battery save");
+    RB_REQUIRE(saves.appendSaveState(ConsoleId::Genesis, record, 2).has_value(), "Seed an existing Recent state");
+    RB_REQUIRE(saves.archiveSaveState(ConsoleId::Genesis, record.metadata.gameId, 0, "Keep"), "Seed an archived state");
+    RB_REQUIRE(saves.appendSaveState(ConsoleId::Genesis, record, 2).has_value(), "Seed retained Recent state");
+    std::vector<std::uint8_t> original;
+    RB_REQUIRE(readFileBytes(saves.saveStatePath(ConsoleId::Genesis, record.metadata.gameId, 0), original), "Read original archive");
+
+    std::string error = "old error";
+    RB_REQUIRE(!saves.readResumeState(ConsoleId::Genesis, "missing", "ares", "rom-one", "1", &error) && error.empty(),
+        "Missing resume is distinct from a read failure");
+    RB_REQUIRE(saves.writeResumeState(ConsoleId::Genesis, record, &error), "Write hidden resume atomically");
+    record.coreState = {7, 8, 9};
+    RB_REQUIRE(saves.writeResumeState(ConsoleId::Genesis, record), "Replace the one-shot without appending history");
+    auto otherCore = record;
+    otherCore.metadata.coreId = "clownmdemu";
+    otherCore.coreState = {10};
+    RB_REQUIRE(saves.writeResumeState(ConsoleId::Genesis, otherCore), "Same game has an independent per-core resume");
+    auto otherGame = record;
+    otherGame.metadata.gameId = "game-two";
+    RB_REQUIRE(saves.writeResumeState(ConsoleId::Genesis, otherGame), "Another game has an independent resume");
+    auto loaded = saves.readResumeState(ConsoleId::Genesis, "game-one", "ares", "rom-one", "1", &error);
+    RB_REQUIRE(loaded && loaded->coreState == record.coreState && error.empty(), "Resume round trip preserves latest payload");
+    RB_REQUIRE(!saves.readResumeState(ConsoleId::Genesis, "game-one", "ares", "different-rom", "1", &error) && !error.empty(),
+        "Wrong ROM is an explicit incompatible-resume error");
+    RB_REQUIRE(!saves.readResumeState(ConsoleId::Genesis, "game-one", "ares", "rom-one", "2", &error) && !error.empty(),
+        "Changed core version cannot silently restore");
+    RB_REQUIRE(saves.pruneConsoleSaveStates(ConsoleId::Genesis, 1) &&
+        saves.listSaveStateSlots(ConsoleId::Genesis, "game-one").size() == 1 &&
+        saves.listArchivedSaveStates(ConsoleId::Genesis, "game-one").size() == 1,
+        "Hidden resumes neither appear in lists nor affect rotation");
+    RB_REQUIRE(saves.readResumeState(ConsoleId::Genesis, "game-one", "ares", "rom-one", "1").has_value(),
+        "History pruning does not consume resume");
+    RB_REQUIRE(saves.deleteResumeState(ConsoleId::Genesis, "game-one", "ares", &error), "Explicit successful-start consumption");
+    RB_REQUIRE(!saves.readResumeState(ConsoleId::Genesis, "game-one", "ares", "rom-one", "1", &error) && error.empty() &&
+        saves.readResumeState(ConsoleId::Genesis, "game-one", "clownmdemu", "rom-one", "1").has_value() &&
+        saves.readResumeState(ConsoleId::Genesis, "game-two", "ares", "rom-one", "1").has_value(),
+        "Consumption deletes only the selected game/core resume");
+    std::vector<std::uint8_t> after;
+    RB_REQUIRE(readFileBytes(saves.saveStatePath(ConsoleId::Genesis, "game-one", 0), after) && after == original &&
+        saves.readBatterySave(ConsoleId::Genesis, "game-one") == std::vector<std::uint8_t>({4, 5}),
+        "Resume operations leave archive bytes and battery RAM unchanged");
+    const auto path = saves.resumeStatePath(ConsoleId::Genesis, "game-one", "ares");
+    RB_REQUIRE(writeTextAtomic(path, "damaged"), "Seed corrupt resume");
+    RB_REQUIRE(!saves.readResumeState(ConsoleId::Genesis, "game-one", "ares", "rom-one", "1", &error) && !error.empty() &&
+        std::filesystem::exists(path), "Corrupt resume reports an error without being consumed on read");
+    std::filesystem::remove(path);
+    std::filesystem::create_directories(path / "nonempty");
+    RB_REQUIRE(!saves.writeResumeState(ConsoleId::Genesis, record, &error) && !error.empty(), "Resume write failure is explicit");
+    RB_REQUIRE(!saves.deleteResumeState(ConsoleId::Genesis, "game-one", "ares", &error) && !error.empty(),
+        "Resume deletion failure is explicit");
+    std::filesystem::remove_all(root);
+}
+
 void runAll() {
+    testHiddenOneShotResumeStorage();
+    testGenesisSmdNormalizationAndInheritedFolder();
     testNamedArchiveAndSafeRotation();
     testZipAndDirectSourceRomLoading();
     testRollingSaveHistoryAndEmulatorSettings();

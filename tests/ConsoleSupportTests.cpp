@@ -16,6 +16,12 @@ using namespace retroblast;
 
 void testConsoleProfilesAndAnalog() {
     auto registry = adapters::CoreRegistry::createDefaultPhase0();
+    RB_REQUIRE(!registry.findCore("clownmdemu") &&
+        registry.defaultCoreForConsole(adapters::ConsoleId::Genesis)->coreId == "ares_md",
+        "Ordinary and Apple builds retain ares without the uncleared prototype");
+    const auto prototype = adapters::CoreRegistry::createDefaultPhase0(true);
+    RB_REQUIRE(prototype.defaultCoreForConsole(adapters::ConsoleId::Genesis)->coreId == "clownmdemu" &&
+        prototype.findCore("ares_md"), "The explicit private registry selects the faster core and retains ares");
     RB_REQUIRE(registry.registeredConsoles().size() == 8, "Eight console families registered");
     for (const auto console : registry.registeredConsoles()) {
         const auto* adapter = registry.findAdapter(console);

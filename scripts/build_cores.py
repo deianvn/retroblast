@@ -18,6 +18,13 @@ def run(args, cwd):
     print('+', ' '.join(map(str, args)), flush=True)
     subprocess.run(list(map(str, args)), cwd=cwd, check=True)
 
+def select_cores(manifest, target, private_prototype=False):
+    if private_prototype and target != 'android':
+        raise ValueError('Private prototype cores are available only for Android')
+    return [core for core in manifest
+            if target in core.get('platforms', ('native', 'android', 'tvos'))
+            and (private_prototype or not core.get('private_prototype', False))]
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -30,6 +37,8 @@ def main():
     parser.add_argument('--api', default='26')
     parser.add_argument('--jobs', default='4')
     parser.add_argument('--only', nargs='*')
+    parser.add_argument('--include-private-prototype-cores', action='store_true',
+                        help='Local Android testing only; this combination is not cleared for distribution')
     args = parser.parse_args()
     args.build_dir = args.build_dir.resolve()
     args.output_dir = args.output_dir.resolve()
@@ -58,12 +67,25 @@ def main():
         cc, cxx = ('clang' , 'clang++') if mac else ('cc', 'c++')
         if mac:
             cmake_flags += [f'-DCMAKE_OSX_ARCHITECTURES={arch}']
-    manifest = json.loads((ROOT / 'cmake/cores.json').read_text())
+    full_manifest = json.loads((ROOT / 'cmake/cores.json').read_text())
+    try:
+        manifest = select_cores(full_manifest, args.platform, args.include_private_prototype_cores)
+    except ValueError as error:
+        parser.error(str(error))
+    if args.only and set(args.only) - {core['id'] for core in manifest}:
+        parser.error('Requested core is not enabled for this platform/build')
     compatible = {'GPL-2.0-only', 'GPL-2.0-or-later', 'MPL-2.0', 'MIT', 'ISC', 'BSD-2-Clause', 'BSD-3-Clause', 'Zlib'}
     for component in manifest:
-        if component.get('license') not in compatible:
-            raise RuntimeError(f"Core {component['id']} is not approved for the GPLv2 build")
+        if component.get('private_prototype'):
+            if component['id'] != 'clownmdemu' or component['license'] != 'AGPL-3.0-or-later':
+                raise RuntimeError('Unreviewed private prototype core')
+        elif component.get('license') not in compatible:
+            raise RuntimeError(f"Core {component['id']} is not approved for this build")
     args.output_dir.mkdir(parents=True, exist_ok=True)
+    for core in full_manifest:
+        if core not in manifest:
+            (args.output_dir / (('lib' if android else '') + core['library'] + ext)).unlink(missing_ok=True)
+            shutil.rmtree(args.output_dir / 'licenses' / core['id'], ignore_errors=True)
     for removed in ('swanstation_libretro', 'bsnes2014_performance_libretro', 'blastem_libretro',
                     'mednafen_snes_libretro', 'parallel_n64_libretro'):
         for suffix in ('.dylib', '.so'):
@@ -80,7 +102,7 @@ def main():
         # for Android (these upstream makefiles build in their source trees).
         prefix = ('android-' if args.abi == 'arm64-v8a' else 'android-armv7-') if android else 'tvos-' if tvos else ''
         source = ROOT / '.deps/cores' / (prefix + name)
-        if name == 'ares_md':  # CMake builds entirely out of tree.
+        if name in ('ares_md', 'clownmdemu'):  # CMake builds entirely out of tree.
             source = ROOT / '.deps/cores' / name
         if not (source / '.git').exists():
             source.parent.mkdir(parents=True, exist_ok=True)
@@ -145,6 +167,10 @@ def main():
                 flags += ['-DCMAKE_SYSTEM_NAME=tvOS', '-DCMAKE_OSX_SYSROOT=appletvos',
                           '-DCMAKE_OSX_ARCHITECTURES=arm64', '-DCMAKE_OSX_DEPLOYMENT_TARGET=16.0']
             run(['cmake', '-S', bridge, '-B', build, *flags], ROOT)
+            run(['cmake', '--build', build, '--parallel', args.jobs], ROOT)
+            binary = build / (core['library'] + ext)
+        elif name == 'clownmdemu':
+            run(['cmake', '-S', source, '-B', build, *cmake_flags, '-DBUILD_SHARED_LIBS=ON'], ROOT)
             run(['cmake', '--build', build, '--parallel', args.jobs], ROOT)
             binary = build / (core['library'] + ext)
         elif name == 'mgba':

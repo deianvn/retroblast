@@ -4,7 +4,7 @@
 namespace retroblast::adapters {
 class StandardConsoleAdapter final : public ConsoleAdapter {
 public:
-    explicit StandardConsoleAdapter(ConsoleId console);
+    explicit StandardConsoleAdapter(ConsoleId console, bool privateGenesisPrototype = false);
     const ConsoleProfile& profile() const noexcept override { return profile_; }
     const std::vector<ActionDescriptor>& actions() const noexcept override { return actions_; }
     std::vector<CoreOption> defaultCoreOptions(Region region) const override;

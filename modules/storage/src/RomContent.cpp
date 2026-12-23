@@ -6,6 +6,7 @@
 #include <atomic>
 #include <chrono>
 #include <cctype>
+#include <cstring>
 
 namespace retroblast::storage {
 namespace {
@@ -117,7 +118,7 @@ kitfs::Result<std::shared_ptr<RomArchive>> openRomArchive(const kitfs::Resource&
     return archive;
 }
 kitfs::Result<PreparedRom> prepareRomResource(const kitfs::Resource& resource, adapters::ConsoleId console,
-    std::string_view member, bool requireFile, const std::shared_ptr<RomArchive>& cached) {
+    std::string_view member, bool requireFile, const std::shared_ptr<RomArchive>& cached, bool normalizeGenesisSmd) {
     PreparedRom result;
     result.playablePath = resource.uri().toLocalPath().value_or(std::filesystem::path(resource.displayName()));
     if (isZipRom(resource.name())) {
@@ -135,7 +136,8 @@ kitfs::Result<PreparedRom> prepareRomResource(const kitfs::Resource& resource, a
         result.bytes = std::move(*bytes);
     } else {
         if (!member.empty()) return invalid("Archive member specified for a plain ROM.");
-        if (requireFile) {
+        if (requireFile && !(normalizeGenesisSmd && console == adapters::ConsoleId::Genesis &&
+            extension(resource.name()) == ".smd")) {
             auto file = resource.materializeToLocalFile();
             if (!file) return file.error();
             result.playablePath = file->path();
@@ -145,6 +147,25 @@ kitfs::Result<PreparedRom> prepareRomResource(const kitfs::Resource& resource, a
         auto bytes = resource.readAll(kMaxRomBytes);
         if (!bytes) return bytes.error();
         result.bytes = std::move(*bytes);
+    }
+    if (normalizeGenesisSmd && console == adapters::ConsoleId::Genesis &&
+        extension(result.playablePath.string()) == ".smd") {
+        const auto hasHeader = [](const auto& data) {
+            return data.size() >= 0x104 && std::memcmp(data.data() + 0x100, "SEGA", 4) == 0;
+        };
+        if (!hasHeader(result.bytes)) {
+            if (result.bytes.size() <= 16384 || result.bytes.size() % 16384 != 512)
+                return invalid("Invalid interleaved SMD cartridge.");
+            std::vector<std::uint8_t> decoded(result.bytes.size() - 512);
+            for (std::size_t block = 0; block < decoded.size(); block += 16384)
+                for (std::size_t i = 0; i < 8192; ++i) {
+                    decoded[block + i * 2] = result.bytes[512 + block + 8192 + i];
+                    decoded[block + i * 2 + 1] = result.bytes[512 + block + i];
+                }
+            if (!hasHeader(decoded)) return invalid("SMD cartridge has no valid Genesis header.");
+            result.bytes = std::move(decoded);
+        }
+        result.playablePath.replace_extension(".md");
     }
     if (requireFile) {
         static std::atomic<std::uint64_t> counter {0};

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace retroblast::platform {
 TvPlatform::TvPlatform() = default;
@@ -31,8 +32,8 @@ bool TvPlatform::initialize(
         return false;
     }
 
-    for (const auto& info : window_->controllers()) registry.registerDevice(buildDeviceIdentity(info));
     PlatformFrameEvents initial;
+    for (const auto& info : window_->controllers()) connectController(info, registry, initial);
     syncKeyboards(registry, initial, kit2d::hasKeyboard());
     return true;
 }
@@ -42,6 +43,10 @@ void TvPlatform::shutdown() {
     emulatorTexture_ = {};
     axisHighState_.clear();
     lastHatState_.clear();
+    navigationOnlyDevices_.clear();
+    controllerVisibilityChanged_ = false;
+    sentRemoteNavigationEnabled_.reset();
+    remoteNavigationState_ = {};
     nextKeyboardCheck_ = 0;
     window_.reset();
     kit_.reset();
@@ -50,6 +55,8 @@ void TvPlatform::shutdown() {
 PlatformFrameEvents TvPlatform::pollEvents(input::DeviceRegistry& registry, bool editing, KeyboardInputMode mode) {
     PlatformFrameEvents events;
     events.input = window_->pollEvents();
+    pollRemoteKeys(events);
+    synchronizeControllerVisibility(registry, events);
 #ifdef __ANDROID__
     const auto now = kit2d::ticks();
     if (now >= nextKeyboardCheck_) {
@@ -59,7 +66,16 @@ PlatformFrameEvents TvPlatform::pollEvents(input::DeviceRegistry& registry, bool
 #endif
     for (const auto& event : events.input.controls) {
         if (const auto* window = std::get_if<kit2d::WindowEvent>(&event)) {
-            if (*window == kit2d::WindowEvent::FocusLost) releaseKeys(registry, events);
+            if (*window == kit2d::WindowEvent::FocusLost) {
+                releaseKeys(registry, events);
+                for (auto& [id, directions] : navigationOnlyDevices_) {
+                    directions.fill(false);
+                    axisHighState_[id].fill(false);
+                    lastHatState_.erase(id);
+                }
+                for (unsigned key = 0; key < 256; ++key)
+                    handleRemoteKey(static_cast<std::uint8_t>(key), false, events);
+            }
             else if (*window == kit2d::WindowEvent::KeyboardChanged)
                 syncKeyboards(registry, events, kit2d::hasKeyboard());
         } else if (const auto* key = std::get_if<kit2d::KeyEvent>(&event)) {
@@ -101,7 +117,14 @@ void TvPlatform::renderEmulatorFrame(int x, int y, int width, int height) {
 }
 
 bool TvPlatform::configureAudio(double sampleRateHz, std::string* errorOut) {
-    const int rate = std::clamp(static_cast<int>(std::lround(sampleRateHz)), 8000, 192000);
+    if (!std::isfinite(sampleRateHz) || sampleRateHz < 1 ||
+        sampleRateHz > static_cast<double>(std::numeric_limits<int>::max()) - 1) {
+        const std::string error = "Invalid emulator PCM sample rate";
+        if (errorOut) *errorOut = error;
+        kit2d::logError(error.c_str());
+        return false;
+    }
+    const int rate = static_cast<int>(std::lround(sampleRateHz));
     if (audioStream_ && audioStream_->sampleRate() == rate) return true;
     closeAudio();
     try {

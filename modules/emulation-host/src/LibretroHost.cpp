@@ -1075,6 +1075,26 @@ std::int16_t LibretroHost::handleInputState(
     unsigned id
 ) {
     if (inputCallbacks_.queryState) {
+        if (coreDescriptor_.coreId == "clownmdemu" && device == RETRO_DEVICE_JOYPAD) {
+            const auto canonical = [](unsigned button) {
+                switch (button) {
+                case RETRO_DEVICE_ID_JOYPAD_Y: return unsigned(RETRO_DEVICE_ID_JOYPAD_B);
+                case RETRO_DEVICE_ID_JOYPAD_B: return unsigned(RETRO_DEVICE_ID_JOYPAD_A);
+                case RETRO_DEVICE_ID_JOYPAD_A: return unsigned(RETRO_DEVICE_ID_JOYPAD_R);
+                case RETRO_DEVICE_ID_JOYPAD_L: return unsigned(RETRO_DEVICE_ID_JOYPAD_Y);
+                case RETRO_DEVICE_ID_JOYPAD_R: return unsigned(RETRO_DEVICE_ID_JOYPAD_L);
+                default: return button;
+                }
+            };
+            if (id == RETRO_DEVICE_ID_JOYPAD_MASK) {
+                unsigned mask = 0;
+                for (unsigned button = 0; button < 16; ++button)
+                    if (inputCallbacks_.queryState(port, device, index, canonical(button)))
+                        mask |= 1u << button;
+                return static_cast<std::int16_t>(mask);
+            }
+            id = canonical(id);
+        }
         return inputCallbacks_.queryState(port, device, index, id);
     }
     return 0;
