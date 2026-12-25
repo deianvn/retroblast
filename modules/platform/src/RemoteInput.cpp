@@ -7,6 +7,48 @@
 
 namespace retroblast::platform {
 
+#ifdef __ANDROID__
+namespace {
+void checkRemoteInputException(JNIEnv& env) {
+    if (!env.ExceptionCheck()) return;
+    env.ExceptionDescribe();
+    env.ExceptionClear();
+    throw kit2d::Err("Android remote input failed");
+}
+
+struct RemoteActivityFrame {
+    JNIEnv& env;
+    explicit RemoteActivityFrame(JNIEnv& environment) : env(environment) {
+        if (env.PushLocalFrame(8) < 0) throw kit2d::Err("Cannot access Android remote input");
+    }
+    ~RemoteActivityFrame() { env.PopLocalFrame(nullptr); }
+};
+}
+#endif
+
+bool TvPlatform::isAndroidKeyRemote(const kit2d::ControllerInfo& info) {
+#ifdef __ANDROID__
+    auto* env = kit2d::android::environment();
+    if (!env) throw kit2d::Err("Cannot access Android remote input");
+    RemoteActivityFrame frame {*env};
+    const auto activity = kit2d::android::activity();
+    if (!activity) throw kit2d::Err("Android remote activity is unavailable");
+    const auto type = env->GetObjectClass(activity);
+    checkRemoteInputException(*env);
+    const auto classify = env->GetMethodID(type, "isKeyRemoteDevice", "(Ljava/lang/String;II)Z");
+    checkRemoteInputException(*env);
+    const auto name = env->NewStringUTF(info.name.c_str());
+    checkRemoteInputException(*env);
+    const bool remote = env->CallBooleanMethod(activity, classify, name,
+        static_cast<jint>(info.vendor), static_cast<jint>(info.product)) == JNI_TRUE;
+    checkRemoteInputException(*env);
+    return remote;
+#else
+    (void)info;
+    return false;
+#endif
+}
+
 UiCommand TvPlatform::remoteNavigationCommand(std::uint8_t key) const {
     UiCommand fallback = UiCommand::None;
     switch (static_cast<input::RemoteKey>(key)) {
@@ -41,18 +83,9 @@ void TvPlatform::handleRemoteKey(std::uint8_t key, bool pressed, PlatformFrameEv
 void TvPlatform::pollRemoteKeys(PlatformFrameEvents& events) {
 #ifdef __ANDROID__
     auto* env = kit2d::android::environment();
-    if (!env || env->PushLocalFrame(8) < 0) throw kit2d::Err("Cannot access Android remote input");
-    struct LocalFrame {
-        JNIEnv& env;
-        ~LocalFrame() { env.PopLocalFrame(nullptr); }
-    } frame {*env};
-    const auto check = [&]() {
-        if (env->ExceptionCheck()) {
-            env->ExceptionDescribe();
-            env->ExceptionClear();
-            throw kit2d::Err("Android remote input failed");
-        }
-    };
+    if (!env) throw kit2d::Err("Cannot access Android remote input");
+    RemoteActivityFrame frame {*env};
+    const auto check = [&]() { checkRemoteInputException(*env); };
     const auto activity = kit2d::android::activity();
     if (!activity) throw kit2d::Err("Android remote activity is unavailable");
     const auto type = env->GetObjectClass(activity);

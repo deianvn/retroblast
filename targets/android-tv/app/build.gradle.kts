@@ -2,6 +2,10 @@ plugins {
     id("com.android.application")
 }
 
+dependencies {
+    testImplementation("junit:junit:4.13.2")
+}
+
 val kit2dAndroidJava = rootProject.file("../../.deps/kit2d-android/java")
 val kit2dProguard = rootProject.file("../../.deps/kit2d-android/kit2d-events.pro")
 val androidAbis = listOf("arm64-v8a", "armeabi-v7a")

@@ -264,6 +264,10 @@ void testSaveSeparationVisualStatesAndTvosEvictionRecovery() {
     prof.bindings[ActionId::Select] = PhysicalControl::fromRawButton(8);
     prof.bindings[ActionId::Start] = PhysicalControl::fromRawButton(9);
     prof.bindings[ActionId::AnalogLeft] = PhysicalControl::fromAxis(PhysicalAxis::RightX, false);
+    prof.modifierButtons = {PhysicalButton::LeftShoulder, PhysicalButton::RightShoulder};
+    prof.setBinding(ActionId::A, PhysicalControl::fromButton(PhysicalButton::South), 1);
+    prof.setBinding(ActionId::B, PhysicalControl::fromButton(PhysicalButton::South), 2);
+    prof.setBinding(ActionId::TurboA, PhysicalControl::fromButton(PhysicalButton::South), 3);
     RB_REQUIRE(profStore.saveProfiles({ prof }), "Save controller profiles");
     const auto reloadedProfs = profStore.loadProfiles();
     RB_REQUIRE(reloadedProfs.size() == 1 && reloadedProfs[0].turboSpeed == TurboSpeed::VeryFast,
@@ -273,6 +277,14 @@ void testSaveSeparationVisualStatesAndTvosEvictionRecovery() {
         reloadedProfs[0].bindingFor(ActionId::Start) == prof.bindingFor(ActionId::Start),
         "Menu combination and distinct raw stick-click mappings survive restart");
     RB_REQUIRE(!reloadedProfs[0].analogEnabled, "Disabled analog gameplay survives restart");
+    RB_REQUIRE(reloadedProfs[0].modifierButtons == prof.modifierButtons &&
+        reloadedProfs[0].bindingModifiers == prof.bindingModifiers,
+        "Both dedicated modifiers and all three exact combination masks survive restart");
+    auto invalid = prof;
+    invalid.modifierButtons[1] = invalid.modifierButtons[0];
+    std::string modifierError;
+    RB_REQUIRE(!profStore.saveProfiles({invalid}, &modifierError) && !modifierError.empty(),
+        "Duplicate modifier buttons report an explicit persistence error");
     RB_REQUIRE(reloadedProfs[0].analogDpadEnabled &&
         reloadedProfs[0].bindingFor(ActionId::AnalogLeft) == prof.bindingFor(ActionId::AnalogLeft),
         "Analog opt-in and chosen stick survive restart");
@@ -280,6 +292,8 @@ void testSaveSeparationVisualStatesAndTvosEvictionRecovery() {
         "RBPROFILES_V1\nnes|generic_gamepad|||0.2|1|0.5|1|dpad_up=button:dpad_up\n"), "Write legacy profile");
     const auto legacy = profStore.loadProfiles();
     RB_REQUIRE(legacy.size() == 1 && legacy[0].analogEnabled && !legacy[0].analogDpadEnabled && legacy[0].menuShortcut.empty(), "Legacy profiles default to opt-out");
+    RB_REQUIRE(!legacy[0].modifierButtons[0] && !legacy[0].modifierButtons[1] && legacy[0].bindingModifiers.empty(),
+        "Legacy controller profiles retain ordinary behavior with no modifiers enabled");
 
     std::filesystem::remove_all(root);
 }

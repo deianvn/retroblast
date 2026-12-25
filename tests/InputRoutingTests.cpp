@@ -595,6 +595,8 @@ void testNavigationContinuousTwoSecondHold() {
     const auto ok = PhysicalControl::fromButton(PhysicalButton::LeftStick);
     const auto back = PhysicalControl::fromButton(PhysicalButton::RightStick);
     wizard.begin(device, live);
+    RB_REQUIRE(wizard.status().find("combination") == std::string::npos,
+        "Ordinary navigation inputs only instruct a single-input hold");
     wizard.handleEvent({901, ok, true, 1}, live, at(0));
     RB_REQUIRE(wizard.holdProgress(at(1000)) == 0.5 && wizard.step() == 0, "Navigation bar fills while held");
     wizard.handleEvent({901, ok, false, 0}, live, at(1500));
@@ -635,6 +637,23 @@ void testNavigationContinuousTwoSecondHold() {
         wizard.handleEvent({901,control,false,0},live,at(37001+i*3000));
     }
     RB_REQUIRE(wizard.step()==6 && wizard.result().dpad[0]==PhysicalControl::fromButton(PhysicalButton::DPadUp), "D-pad directions record before the menu hotkey");
+    RB_REQUIRE(wizard.status().find("combination") != std::string::npos,
+        "Gamepad menu-hotkey instructions offer combinations only on the hotkey step");
+    auto remote = device;
+    remote.controllerTypeKey = "android_tv_remote";
+    NavigationWizard remoteWizard;
+    remoteWizard.begin(remote, live);
+    const PhysicalButton remoteButtons[] {PhysicalButton::South, PhysicalButton::East,
+        PhysicalButton::DPadUp, PhysicalButton::DPadDown, PhysicalButton::DPadLeft, PhysicalButton::DPadRight};
+    for (int i = 0; i < 6; ++i) {
+        const auto control = PhysicalControl::fromButton(remoteButtons[i]);
+        remoteWizard.handleEvent({901, control, true, 1}, live, at(i * 3000));
+        remoteWizard.tick(at(i * 3000 + 2000));
+        remoteWizard.handleEvent({901, control, false, 0}, live, at(i * 3000 + 2001));
+    }
+    RB_REQUIRE(remoteWizard.step() == 6 && remoteWizard.status().find("combination") == std::string::npos &&
+        remoteWizard.status().find("Back is allowed") != std::string::npos,
+        "IR hotkey instructions require one button and explain that Back can be reused");
     const auto select = PhysicalControl::fromButton(PhysicalButton::Back);
     const auto menuStart = PhysicalControl::fromButton(PhysicalButton::Start);
     wizard.handleEvent({901, select, true, 1}, live, at(50000));
@@ -728,19 +747,19 @@ void testReservedMenuButtonsAndCombinations() {
     const auto at = [&](int ms) { return start + std::chrono::milliseconds(ms); };
     for (auto button : reserved) {
         wizard.handleEvent({991, PhysicalControl::fromButton(button), true, 1}, at(0));
-        wizard.tick(at(2000));
-        wizard.handleEvent({991, PhysicalControl::fromButton(button), false, 0}, at(2001));
+        wizard.tick(at(1000));
+        wizard.handleEvent({991, PhysicalControl::fromButton(button), false, 0}, at(1001));
         RB_REQUIRE(wizard.currentStepIndex() == 0 && wizard.state() == WizardState::WaitingForInput,
-            "Reserved buttons cannot capture a gameplay action even with full hold");
+            "Short press of reserved button cannot capture a gameplay action");
     }
     const auto select = PhysicalControl::fromButton(PhysicalButton::Back);
     const auto menuStart = PhysicalControl::fromButton(PhysicalButton::Start);
     wizard.handleEvent({991, select, true, 1}, at(3000));
     wizard.handleEvent({991, menuStart, true, 1}, at(3500));
-    wizard.tick(at(6000));
+    wizard.tick(at(4500));
+    wizard.handleEvent({991, menuStart, false, 0}, at(4501));
     RB_REQUIRE(wizard.currentStepIndex() == 0 && wizard.lastStatusMessage().find("combination reserved") != std::string::npos,
-        "Holding the menu combination cancels the tentative mapping");
-    wizard.handleEvent({991, menuStart, false, 0}, at(6001));
+        "Short menu combination cancels the tentative mapping without canceling the wizard");
     wizard.tick(at(9000));
     RB_REQUIRE(wizard.currentStepIndex() == 0, "Partial chord release cannot assign the still-held member");
     wizard.handleEvent({991, select, false, 0}, at(9001));
@@ -752,8 +771,12 @@ void testReservedMenuButtonsAndCombinations() {
     wizard.tick(at(15000));
     wizard.handleEvent({991, menuStart, false, 0}, at(15001));
     RB_REQUIRE(wizard.workingProfile().bindingFor(ActionId::DPadDown) == menuStart, "Other combination member also remains individually available");
-    wizard.cancel();
-    RB_REQUIRE(wizard.resultProfile().bindingFor(ActionId::A) == original.bindingFor(ActionId::A), "Cancel restores original layout including reserved old bindings");
+    wizard.handleEvent({991, select, true, 1}, at(16000));
+    wizard.handleEvent({991, menuStart, true, 1}, at(16100));
+    RB_REQUIRE(wizard.tick(at(18100)) && wizard.state() == WizardState::Canceled &&
+        wizard.resultProfile().bindingFor(ActionId::A) == original.bindingFor(ActionId::A) &&
+        wizard.resultProfile().bindingFor(ActionId::DPadUp) == original.bindingFor(ActionId::DPadUp),
+        "Holding the menu combination for 2 seconds cancels configuration and restores original layout");
 }
 
 void testNavigationNeutralReleaseForRawReceiverAliases() {
@@ -892,7 +915,149 @@ void testDirectionalAssignmentAndSingleGamepadPolicy() {
     RB_REQUIRE(!assigner.canStartGame(), "Right returns the single-player keyboard to the centre");
 }
 
+void testDedicatedGameplayModifiers() {
+    StandardConsoleAdapter n64(ConsoleId::N64);
+    DeviceRegistry devices;
+    const auto pad = devices.registerDevice(makeDualShock4(8081, "shift_pad"));
+    PortAssigner ports;
+    ports.configure(4, false, devices.connectedDevices());
+    ports.prepopulatePreferences({});
+    auto profile = MappingProfile::createDefaultForConsole(ConsoleId::N64, pad.controllerTypeKey);
+    profile.modifierButtons = {PhysicalButton::LeftShoulder, PhysicalButton::RightShoulder};
+    profile.setBinding(ActionId::CameraLeft, PhysicalControl::fromButton(PhysicalButton::South), 1);
+    profile.setBinding(ActionId::CameraRight, PhysicalControl::fromButton(PhysicalButton::South), 2);
+    ProfileStoreMemory profiles;
+    profiles.upsert(profile);
+    InputRouter router;
+    router.configureSession(n64, "shift_test");
+    const auto bit = [&](ActionId action) { return static_cast<std::uint16_t>(1u << n64.retroPadIdForAction(action)); };
+    auto expect = [&](std::uint16_t expected, const char* message) {
+        router.updateFrame(devices, ports, profiles);
+        RB_REQUIRE(router.portBitmask(0) == expected, message);
+    };
+    devices.setButtonState(pad.runtimeId, PhysicalButton::South, true);
+    expect(bit(ActionId::A), "A alone retains its unshifted action");
+    devices.setButtonState(pad.runtimeId, PhysicalButton::LeftShoulder, true);
+    expect(bit(ActionId::CameraLeft), "Shift 1 + A sends C-Left without normal A or L");
+    devices.setButtonState(pad.runtimeId, PhysicalButton::RightShoulder, true);
+    expect(0, "Both modifiers never accidentally activate either single-modifier combination");
+    profile.setBinding(ActionId::CameraUp, PhysicalControl::fromButton(PhysicalButton::South), 3);
+    profiles.upsert(profile);
+    expect(bit(ActionId::CameraUp), "Both modifiers activate only their explicitly mapped combination");
+    devices.setButtonState(pad.runtimeId, PhysicalButton::LeftShoulder, false);
+    expect(bit(ActionId::CameraRight), "Releasing one modifier selects the exact remaining combination");
+    devices.setButtonState(pad.runtimeId, PhysicalButton::South, false);
+    expect(0, "A dedicated modifier alone never sends its normal shoulder action");
+    devices.setAxisState(pad.runtimeId, PhysicalAxis::LeftX, 1);
+    router.updateFrame(devices, ports, profiles);
+    RB_REQUIRE(router.queryLibretroInput(0, RETRO_DEVICE_ANALOG, 0, 0) == 32767,
+        "Unrelated movement remains available while a modifier is held");
+    devices.setButtonState(pad.runtimeId, PhysicalButton::Guide, true);
+    router.updateFrame(devices, ports, profiles);
+    RB_REQUIRE(router.consumePauseRequest() && router.portBitmask(0) == 0,
+        "The in-game menu shortcut retains priority over shifted gameplay");
+
+    DeviceRegistry rawDevices;
+    auto raw = makeDualShock4(8082, "raw");
+    raw.controllerTypeKey = "generic_gamepad";
+    raw.individualDeviceKey = "rawjoy:0000:0000:clone";
+    rawDevices.registerDevice(raw);
+    ports.configure(1, false, rawDevices.connectedDevices());
+    ports.prepopulatePreferences({});
+    profile = MappingProfile::createDefaultForConsole(ConsoleId::N64, raw.controllerTypeKey);
+    const auto rawL = PhysicalControl::fromRawButton(4), rawA = PhysicalControl::fromRawButton(1);
+    profile.modifierButtons[0] = rawL.button;
+    profile.setBinding(ActionId::CameraLeft, rawA, 1);
+    profiles.replaceAll({profile});
+    for (const auto button : {rawL.button, PhysicalButton::LeftShoulder, rawA.button, PhysicalButton::South})
+        rawDevices.setButtonState(raw.runtimeId, button, true);
+    router.configureSession(n64, "clone_shift");
+    router.updateFrame(rawDevices, ports, profiles);
+    RB_REQUIRE(router.portBitmask(0) == bit(ActionId::CameraLeft),
+        "Raw clone compatibility aliases cannot leak normal L or A through a shifted combination");
+}
+
+void testShiftedMappingCapture() {
+    StandardConsoleAdapter n64(ConsoleId::N64);
+    const auto pad = makeDualShock4(8083, "capture_shift");
+    auto profile = MappingProfile::createDefaultForConsole(ConsoleId::N64, pad.controllerTypeKey);
+    profile.modifierButtons = {PhysicalButton::LeftShoulder, PhysicalButton::RightShoulder};
+    MappingWizard wizard;
+    wizard.begin(n64, pad, profile, true, false, {PhysicalButton::Guide}, {}, MappingSection::Buttons);
+    RB_REQUIRE(wizard.retestAction(ActionId::CameraLeft), "Retest C-Left for a shifted mapping");
+    const auto start = MappingWizard::Clock::now();
+    const auto left = PhysicalControl::fromButton(PhysicalButton::LeftShoulder);
+    const auto right = PhysicalControl::fromButton(PhysicalButton::RightShoulder);
+    const auto a = PhysicalControl::fromButton(PhysicalButton::South);
+    wizard.handleEvent({pad.runtimeId, left, true, 1}, start);
+    wizard.tick(start + std::chrono::seconds(3));
+    RB_REQUIRE(wizard.state() == WizardState::WaitingForInput, "Holding only Shift never binds that modifier as an action");
+    wizard.handleEvent({pad.runtimeId, a, true, 1}, start + std::chrono::seconds(4));
+    wizard.handleEvent({pad.runtimeId, right, true, 1}, start + std::chrono::seconds(5));
+    wizard.tick(start + std::chrono::milliseconds(6999));
+    RB_REQUIRE(wizard.state() == WizardState::HoldingInput, "Adding a second modifier restarts the full combination hold");
+    wizard.tick(start + std::chrono::seconds(7));
+    RB_REQUIRE(wizard.workingProfile().modifiersFor(ActionId::CameraLeft) == 3 &&
+        wizard.workingProfile().bindingFor(ActionId::A) == a,
+        "Both modifiers are stored without clearing the same unshifted A binding");
+    wizard.handleEvent({pad.runtimeId, a, false, 0}, start + std::chrono::seconds(8));
+    wizard.handleEvent({pad.runtimeId, left, false, 0}, start + std::chrono::seconds(9));
+    RB_REQUIRE(wizard.awaitingRelease(), "Every modifier must be released before saving");
+    wizard.handleEvent({pad.runtimeId, right, false, 0}, start + std::chrono::seconds(10));
+    RB_REQUIRE(!wizard.awaitingRelease() && wizard.state() == WizardState::WaitingForInput,
+        "Final modifier release enables the next mapping step");
+    wizard.begin(n64, pad, profile, true, false, {PhysicalButton::Guide},
+        {{PhysicalButton::LeftShoulder, PhysicalButton::South}}, MappingSection::Buttons);
+    wizard.retestAction(ActionId::CameraLeft);
+    wizard.handleEvent({pad.runtimeId, left, true, 1}, start);
+    wizard.handleEvent({pad.runtimeId, a, true, 1}, start);
+    wizard.tick(start + std::chrono::seconds(3));
+    RB_REQUIRE(wizard.workingProfile().modifiersFor(ActionId::CameraLeft) == 0,
+        "A reserved menu combination cannot be captured as a shifted game action");
+}
+
+void testHoldMenuCombinationCancelsWizard() {
+    NesAdapter nes;
+    const auto pad = makeDualShock4(901, "menu-cancel");
+    const auto original = MappingProfile::createDefaultForConsole(ConsoleId::Nes, "dualshock4");
+    const MappingWizard::TimePoint epoch {};
+    const auto at = [&](int ms) { return epoch + std::chrono::milliseconds(ms); };
+
+    // Multi-button menu combination: early release does not cancel, 2s hold cancels and preserves original profile.
+    MappingWizard wizard;
+    wizard.begin(nes, pad, original, true, false, {}, {{PhysicalButton::Back, PhysicalButton::Start}}, MappingSection::Buttons);
+    const auto selectBtn = PhysicalControl::fromButton(PhysicalButton::Back);
+    const auto startBtn = PhysicalControl::fromButton(PhysicalButton::Start);
+    wizard.handleEvent({pad.runtimeId, selectBtn, true, 1}, at(0));
+    wizard.handleEvent({pad.runtimeId, startBtn, true, 1}, at(100));
+    RB_REQUIRE(wizard.holdProgress(at(1100)) == 0.5, "Menu combo cancel hold fills progress bar");
+    wizard.handleEvent({pad.runtimeId, startBtn, false, 0}, at(1500));
+    RB_REQUIRE(!wizard.tick(at(3000)) && wizard.state() == WizardState::WaitingForInput,
+        "Releasing menu combo early does not cancel configuration");
+    wizard.handleEvent({pad.runtimeId, selectBtn, false, 0}, at(3100));
+    wizard.handleEvent({pad.runtimeId, selectBtn, true, 1}, at(4000));
+    wizard.handleEvent({pad.runtimeId, startBtn, true, 1}, at(4100));
+    RB_REQUIRE(!wizard.tick(at(6099)) && wizard.state() != WizardState::Canceled,
+        "Menu combo must be held for the full two seconds");
+    RB_REQUIRE(wizard.tick(at(6100)) && wizard.state() == WizardState::Canceled &&
+        wizard.resultProfile().bindings == original.bindings,
+        "Holding menu combo for two seconds cancels configuration and preserves original bindings");
+
+    // Single-button menu shortcut also cancels on 2s hold.
+    wizard.begin(nes, pad, original, true, false, {PhysicalButton::Guide}, {}, MappingSection::Buttons);
+    const auto guideBtn = PhysicalControl::fromButton(PhysicalButton::Guide);
+    wizard.handleEvent({pad.runtimeId, guideBtn, true, 1}, at(10000));
+    wizard.handleEvent({pad.runtimeId, guideBtn, false, 0}, at(11000));
+    RB_REQUIRE(wizard.state() == WizardState::WaitingForInput, "Short Guide press does not cancel");
+    wizard.handleEvent({pad.runtimeId, guideBtn, true, 1}, at(12000));
+    RB_REQUIRE(wizard.tick(at(14000)) && wizard.state() == WizardState::Canceled,
+        "Holding single-button menu shortcut for two seconds cancels configuration");
+}
+
 void runAll() {
+    testHoldMenuCombinationCancelsWizard();
+    testDedicatedGameplayModifiers();
+    testShiftedMappingCapture();
     testDirectionalAssignmentAndSingleGamepadPolicy();
     testTwoKeyboardControllersAndMixedGamepads();
     testNavigationNeutralReleaseForRawReceiverAliases();

@@ -1,6 +1,6 @@
 # RetroBlast menu reference and tutorial guide for AI agents
 
-Last checked against the source: **2026-12-23**.
+Last checked against the source: **2026-12-24**.
 
 This is the repository's maintained reference for explaining RetroBlast to people.
 It describes implemented behavior, including the split keyboard controllers and
@@ -28,7 +28,7 @@ packaging instructions remain in [README.md](README.md).
 | Up / Down | Move through the current list or setup section. Holding a direction repeats after 350 ms, every 85 ms thereafter. |
 | OK | Open or activate the highlighted item. Recording a controller input instead requires a continuous two-second hold, followed by release. |
 | Back | Usually return or cancel. On the home screen it exits the frontend. On the pause menu it resumes gameplay directly. In the file browser it can navigate to a parent before leaving. |
-| Left / Right | Depends on screen: game-list Actions focus, setting values, player assignment, keyboard keys, or Recent/Archive panes. |
+| Left / Right | Depends on screen: home/game-list Actions focus, setting values, player assignment, keyboard keys, or Recent/Archive panes. |
 | Menu | A context action whose meaning is listed per screen. During gameplay use the configured in-game menu shortcut. |
 | Start | Starts/continues player assignment. Also opens save actions where documented. It is separate from the game's Start action. |
 
@@ -49,14 +49,18 @@ SELECT CONSOLE
     ROMS
       <game> -> LOADING... -> SELECT CONTROLLERS -> LOADING... -> game
       ACTIONS [Right]
-        BROWSE FOR ROM FILE -> KitFS file browser
         CHANGE SOURCE DIRECTORY -> folder picker or per-core folder list
     CONFIGURE CONTROLLER
-      gamepad: BUTTONS / ANALOG
+      gamepad: BUTTONS / ANALOG / MODIFIER BUTTONS
+        MODIFIER BUTTONS -> ALT1 / ALT2
       keyboard: KEYBOARD 1 / LEFT and KEYBOARD 2 / RIGHT
     VIDEO
     SETTINGS
-  RECONFIGURE NAVIGATION
+  ACTIONS [Right]
+    SETTINGS
+      HIDE VIRTUAL CONTROLLERS
+      EXCLUSIVE USB CONTROLLERS [Android only]
+    RECONFIGURE NAVIGATION
 
 game -> configured menu shortcut -> PAUSED
   RESUME / SAVE / LOAD / RESET / CHEATS
@@ -77,9 +81,18 @@ Archive. Never conflate the two in tutorials.
 ## Home: SELECT CONSOLE
 
 The home menu is vertical. Its ordered console labels are **NES**, **SNES**,
-**Sega Genesis**, **Nintendo 64**, **PlayStation**, and **Game Boy**. The separated
-bottom entry is **RECONFIGURE NAVIGATION**. Selecting a console prepares its core
+**Sega Genesis**, **Nintendo 64**, **PlayStation**, and **Game Boy**. Only consoles
+appear in this list; Up/Down wraps between NES and Game Boy. Selecting a console prepares its core
 and opens its submenu, with ROMS initially selected. Back exits the frontend.
+Press Right or Menu to focus the right-side ACTIONS panel, then highlight
+SETTINGS and press OK to open global settings without loading a core.
+**RECONFIGURE NAVIGATION** is the second action, directly below SETTINGS; use
+Up/Down or another Right to highlight it, then OK to configure navigation. Left or
+Back leaves Actions and restores the same console selection; Back from SETTINGS
+returns to Actions. Navigation setup also returns directly to Actions when
+completed or cancelled; there is no bottom navigation shortcut.
+The ACTIONS heading aligns with SELECT CONSOLE; both columns start their cards
+at the same height with matching space below their headings.
 
 | Console | Current default/selection | Important tutorial detail |
 |---|---|---|
@@ -120,7 +133,7 @@ These four entries appear in this order for a selected console:
 
 | Label | Purpose | Result |
 |---|---|---|
-| ROMS | Select a game, browse a file or change its source. | Opens the console's game list. |
+| ROMS | Select a game or change its source directory. | Opens the console's game list. |
 | CONFIGURE CONTROLLER | Map gameplay inputs for this console. | Gamepad sections or the two keyboard sections, depending on how setup was entered. |
 | VIDEO | Edit frontend display options and core-advertised graphics/system options. | Saved per core; some options apply on the next ROM load. |
 | SETTINGS | Set Recent-save retention; for PlayStation, choose the PS1 core. | Changes persist automatically. |
@@ -134,17 +147,27 @@ Missing cores can prevent ROM/controller/video actions from opening successfully
 |---|---|
 | `<game title>` + OK | Begins loading that game, then player assignment. |
 | Up / Down | Select games and scroll vertically; inside Actions, select an action. |
-| Right | Enter the Actions panel; another Right advances to the next action. |
+| Right | Enter the Actions panel, which contains only CHANGE SOURCE DIRECTORY. |
 | Left | Return from Actions to the same selected game; never pages games. |
-| BROWSE FOR ROM FILE | Open KitFS with the selected console's extension filter and the custom Play action. |
 | CHANGE SOURCE DIRECTORY | Pick the core's ROM directory. If the console has multiple registered cores, first choose the core folder to edit. |
 | Menu | Open the Actions panel. |
 | Back | Close Actions first; from the game list, return to the console submenu. |
 
+When no source directory is configured for this console, CHANGE SOURCE DIRECTORY
+is preselected on entering ROMS, so OK immediately opens its picker/core-folder
+list. Configured sources shared by the Game Boy family count for the combined
+list. With a configured source, the games list initially has focus, even if the
+folder is empty. Selecting a source returns focus to games; cancelling the picker
+keeps the existing source. There is no single-ROM file-browsing action.
+The ACTIONS heading aligns with the ROMS title and its first card aligns with
+the game list. Long source paths are shortened at the beginning with `...`,
+preserving the folder-name suffix within the games column rather than covering
+the Actions column.
+
 Folder listings do not import ROMs. Cartridge ROMs are read from their original
 source when selected. ZIPs with one matching game load that member; ZIPs with
 several matching games open a list headed **CHOOSE A GAME FROM THIS ZIP ARCHIVE**.
-Choose a member and press OK. ZIP-member lists use Up/Down and do not have the Actions panel. Source and browsing actions are in the right panel, not at the bottom of the games.
+Choose a member and press OK. ZIP-member lists use Up/Down and do not have the Actions panel. The source-directory action is in the right panel, not at the bottom of the games.
 Game Boy ZIP collections can contain several supported Game Boy models.
 
 The animated **LOADING...** screen can show **READING ROM**, **OPENING ZIP ARCHIVE**,
@@ -176,9 +199,10 @@ Right/Back, or a tap outside, closes it without changing the selected file.
 
 The browser shows configured/local sources, discovered network sources and folder
 favourites where available. Discovery depends on the network; entering a server
-manually is a supported alternative. OK opens a source or folder. Files are
-filtered for the selected console; Game Boy browsing combines GB/GBC/GBA formats.
-**Play** is RetroBlast's custom file action. Folder favourites remain available;
+manually is a supported alternative. OK opens a source or folder. The source
+picker selects directories, not individual ROMs; the subsequent scan filters
+games for the selected console, including GB/GBC/GBA for the Game Boy family.
+Folder favourites remain available;
 copy/cut/paste, archive extraction, executable installation and other general
 file-manager actions are not enabled in RetroBlast's browser.
 
@@ -232,7 +256,7 @@ FTP/WebDAV connectivity in a platform-specific tutorial.
 | `RESET <core> TO DEFAULT ROMS FOLDER` | Clear the custom path and rescan the default. Appears only for custom paths. | No separate action. |
 | DEFAULT FILENAME ENCODING (KITFS) | Cycle the app's fallback filename encoding; Left/Right also changes it. | No separate action. |
 | + ADD NETWORK / LOCAL SOURCE (WEBDAV / FTP / SMB) | Open Add Source. | No separate action. |
-| `SOURCE: <label>` | Browse the registered source. | Remove that source registration; this does not delete remote ROM files. |
+| `SOURCE: <label>` | Open the registered source in the current console's directory picker. | Remove that source registration; this does not delete remote ROM files. |
 
 Changing a Game Boy family source through its folder picker applies the selected
 folder to the family filters. Existing model-specific identity/save files remain
@@ -241,7 +265,8 @@ separate internally. The core-folder screen can still list internal core aliases
 ## Navigation registration: CONTROLLER NAVIGATION
 
 New gamepads enter this wizard automatically. To repeat it manually, open
-**SELECT CONSOLE → RECONFIGURE NAVIGATION** with the controller being configured.
+**SELECT CONSOLE → Right → RECONFIGURE NAVIGATION** with the controller being
+configured. It is the second home action, directly below SETTINGS, not inside it.
 If entered by keyboard/remote without a target, press a button on the target pad.
 
 Complete these prompts in order, holding each for two seconds and releasing
@@ -258,6 +283,9 @@ before recording the next:
 D-pad directions can be reported as buttons or axes. There is no separate
 single-button/combination choice for the hotkey. Completion saves automatically;
 keyboard Escape or remote Back cancels. Profiles are reused on reconnect.
+The current input name is displayed in larger text above one changing
+hold/release instruction and its progress bar. Combination instructions appear
+only for a gamepad's MENU HOTKEY, not ordinary inputs or IR-remote buttons.
 
 A newly detected gamepad during gameplay pauses the game, opens navigation
 registration, then player-side selection, then PAUSED. Choose RESUME explicitly
@@ -268,12 +296,44 @@ after setup. Several newly connected gamepads are handled in sequence.
 Open **<console> → CONFIGURE CONTROLLER** using OK on the gamepad to configure.
 The entering pad is the target, not whichever device connected first. If no target
 was selected, press OK on the desired gamepad.
+During recording, the current button or stick-direction name is enlarged;
+keyboard recording uses the same larger prompt style. The step counter and
+hold/release status remain separate from that name.
 
 | Section | Purpose |
 |---|---|
 | BUTTONS | Map D-pad, action buttons, optional turbo and Select/Start (Mode/Start on Genesis). The console diagram omits sticks and tilts about 45 degrees for L/R, L1/R1 and L2/R2. Genesis C stays on the face. |
 | ANALOG / ONE STICK | Record the four directions of one stick. |
 | ANALOG / TWO STICKS | Record both sticks for PlayStation. |
+| MODIFIER BUTTONS | Opens two optional dedicated modifier slots: ALT1 and ALT2. |
+
+### Modifier buttons: ALT1 and ALT2
+
+Starting in **<console> → CONFIGURE CONTROLLER** with a gamepad selected, highlight
+**MODIFIER BUTTONS** and press OK. Select **ALT1** or **ALT2**, press OK, then hold
+the desired physical button for two seconds and release it. Each slot saves
+independently; they must use different buttons. **Menu** on a slot clears it.
+Back cancels recording without replacing its saved value. Both slots start at
+**NONE**, so existing profiles behave as before.
+
+After choosing the modifiers, return to **BUTTONS** setup. At an action such as
+**C-Left**, hold ALT1's physical button together with the desired input for two
+seconds, then release both. ALT2 works independently; holding ALT1+ALT2 together
+with an input records a third, exact combination. Adding or removing a modifier
+during a hold restarts the two-second capture. These modifier buttons alone do
+not become game actions.
+
+Example: register L as ALT1, keep normal A mapped to A, and record L+A for C-Left.
+A alone sends A; L+A sends only C-Left, never A or L as well. If ALT2 is also held,
+neither single-modifier combination activates: ALT1+ALT2+that input must have been
+mapped explicitly. Unrelated controls, such as movement, continue working.
+Menu hotkeys retain priority and cannot be captured as gameplay combinations.
+Raw-button clone controllers retain their distinct button identities.
+
+Modifiers and combinations are saved per console/controller, not per player
+number; Game Boy family aliases share updates as usual. Clearing a modifier
+leaves its combinations saved but inactive until that slot is assigned again.
+This section does not change navigation mappings or the two keyboard setups.
 
 Up/Down selects the section; Left selects BUTTONS and Right selects ANALOG.
 OK starts that section's wizard. Hold the requested input for two seconds until
@@ -308,8 +368,13 @@ buttons are not captured. The profile is shared by Android key-based remotes;
 gamepad navigation remains per-controller, and physical keyboard input is not
 reclassified as IR input. Before a profile is saved, the existing default remote
 navigation remains active.
+Android key-only DPAD/IR devices (such as `ir_keypad0_0`) use this same TV Remote
+identity before, during and after setup, even when SDL also lists them as
+joysticks. They do not trigger gamepad registration or become assignable players.
+Open **SELECT CONSOLE → Right → RECONFIGURE NAVIGATION** to change
+their buttons; the configuration screen should identify the device as **TV Remote**.
 
-In any console's **SETTINGS**, **HIDE VIRTUAL CONTROLLERS** is global and defaults
+In the home screen's **SETTINGS**, **HIDE VIRTUAL CONTROLLERS** is global and defaults
 to **ON**. Names containing `virtual` are matched case-insensitively and kept for
 navigation only, not mapping or player assignment. Their supported
 direction/OK/Back/Menu input still navigates the frontend. Left/Right or OK toggles
@@ -319,6 +384,51 @@ because their Linux path contains `virtual` or they have no vendor/product ID.
 
 Status-bar messages disappear five seconds after being set. Showing another
 message, including identical text, starts a new five-second lifetime.
+
+### Android: exclusive USB controllers
+
+Some USB gamepads trigger Android TV application shortcuts instead of usable
+game inputs. Exclusive mode reads their HID reports directly and temporarily
+detaches Android's input driver for the selected USB interface. This is separate
+from the IR-remote fix and does not depend on a particular vendor/product ID.
+
+**First-controller setup:** launch RetroBlast with the controller plugged into
+the TV, or plug it in while the app is active. Eligible non-boot HID devices
+automatically trigger Android's USB permission dialog; no existing gamepad is
+needed to find a setting first. Approve access, then hold/release the new
+controller's requested navigation inputs. New direct-USB gamepads automatically
+enter CONTROLLER NAVIGATION, including D-pads reported as axes. If the clone
+cannot operate Android's permission dialog, use the TV remote/TV buttons for that
+system approval; the app cannot bypass it. Denying permission leaves normal
+Android input enabled.
+
+Starting on **SELECT CONSOLE → Right → SETTINGS**, highlight **EXCLUSIVE USB
+CONTROLLERS** and press OK. Up/Down selects an attached HID device. OK switches
+between normal/exclusive mode or retries permission after an error. Each row
+shows its state; unsupported formats and USB failures report the reason instead
+of claiming input was captured. Switching to normal restores Android's original
+shortcuts. Back leaves this page without changing another device.
+
+Mode preference is remembered by USB vendor/product model. USB permission is
+still required for each physical connection. Direct-USB profiles have their own
+identity, so old SDL/Android mappings are retained rather than overwritten.
+Devices with serial numbers use them; otherwise matching devices use an ordinal
+within that model. Swapping identical serial-less devices can swap their profiles.
+
+Capture stops on activity pause/exit or unplug. Pending reads are cancelled,
+held input is disconnected, the interface is released, and kernel-driver
+reconnection is explicitly requested. Returning to the app reacquires permitted
+exclusive devices and reuses their saved navigation profile. If Android refuses
+ownership or reconnection, follow the visible error; unplug/replug may be needed.
+
+Currently supported: one-configuration, single-interface, non-boot USB HID
+gamepad/joystick devices with an interrupt IN endpoint; variable buttons, absolute
+X/Y and common additional axes, eight-way hats (including diagonals), report IDs
+and descriptor padding. No ID whitelist is used. Boot keyboards/mice, composite
+devices, keyboard/media collections, proprietary protocols, button-array fields,
+relative axes and multi-packet reports are not supported. Bluetooth and ordinary
+controllers remain on their existing input path. Unsupported permission-approved
+HIDs are released again after descriptor validation.
 
 ## Keyboard controllers: two independent sections
 
@@ -416,6 +526,21 @@ failures include the current draw/read and host framebuffer status and attachmen
 identities; they do not ignore the core's GL error.
 
 ## SETTINGS
+
+### Global settings
+
+Starting on SELECT CONSOLE, press Right, highlight SETTINGS and press OK.
+This page contains:
+
+| Label | Inputs and effect |
+|---|---|
+| HIDE VIRTUAL CONTROLLERS | Left/Right or OK toggles global controller filtering. Defaults to ON; Menu resets ON. Applies immediately and persists automatically. Available only in home Settings, not per-console Settings. |
+| EXCLUSIVE USB CONTROLLERS | Android only. OK manages attached USB HID controller capture and permission retries; first-time permission requests also appear automatically at startup/attach. |
+
+Back returns to the home Actions panel. RECONFIGURE NAVIGATION is outside this
+page, directly below SETTINGS in that panel.
+
+### Per-console settings
 
 Path: **SELECT CONSOLE → <console> → SETTINGS**.
 
@@ -561,7 +686,7 @@ NES letters or claim every core supports the same raw-code syntax.
 
 1. Starting on SELECT CONSOLE, finish navigation registration if a new pad prompts for it.
 2. Choose the console, then ROMS.
-3. Press Right to enter ACTIONS, highlight CHANGE SOURCE DIRECTORY with Up/Down (or another Right), and press OK. If core rows appear, choose the intended core's SET ROMS FOLDER row.
+3. If no source is configured, CHANGE SOURCE DIRECTORY is already selected; otherwise press Right to enter ACTIONS. Press OK. If core rows appear, choose the intended core's SET ROMS FOLDER row.
 4. Browse to the directory containing the games. Activate Set as <core> ROMs Folder, or use Start to select the directory.
 5. Back in ROMS, highlight a game and press OK. If a ZIP-member list appears, choose the intended member.
 6. Wait for loading, assign a controller/keyboard to PLAYER 1, and activate START: PLAY.
@@ -569,13 +694,13 @@ NES letters or claim every core supports the same raw-code syntax.
 
 ### Add an SMB ROM source
 
-1. Starting in <console> → ROMS, press Right to enter ACTIONS, then select BROWSE FOR ROM FILE.
+1. Starting in <console> → ROMS, press Right to enter ACTIONS and select CHANGE SOURCE DIRECTORY. If core rows appear, select the intended core's SET ROMS FOLDER row.
 2. At Sources, open Add Source. Choose SMB under PROTOCOL.
 3. Enter the server/share in SERVER/SHARE, for example `192.0.2.10/Games`; fill USER/PASS/DOMAIN only as required by that server.
 4. Choose whether SAVE LOGIN should retain those credentials, then activate ADD & BROWSE.
-5. Browse to a matching ROM and open it/use Play, or return to CHANGE SOURCE DIRECTORY to set a persistent ROM-list folder.
+5. Enter the folder containing the ROMs and activate Set as <core> ROMs Folder, or press Start. The app scans the folder and returns to ROMS; highlight a game and press OK.
 6. If the server requests authentication, complete the visible KitFS credential prompt; OK on a text field can open its keyboard.
-7. Expected result: the selected ROM loads from that source. Adding the source alone does not choose every console's ROM directory.
+7. Expected result: the selected ROM loads from the configured directory. Adding the network source alone does not choose a console's ROM directory; selecting its folder does. Cancelling leaves the previous ROM folder unchanged.
 
 ### Configure a gamepad's buttons and stick
 

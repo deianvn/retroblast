@@ -17,6 +17,9 @@ struct MappingProfile {
     std::string gameId;              // empty = console default, non-empty = per-game override
 
     std::unordered_map<adapters::ActionId, PhysicalControl> bindings;
+    std::array<std::optional<PhysicalButton>, 2> modifierButtons {};
+    // Bits 0/1 require exactly Shift 1/2; modifiers themselves never reach the game.
+    std::unordered_map<adapters::ActionId, std::uint8_t> bindingModifiers;
     // Analog direction bindings supplement the D-pad only after opting in.
     bool analogDpadEnabled { false };
     // Master gameplay switch for stick movement; native analog stays enabled
@@ -35,11 +38,18 @@ struct MappingProfile {
     bool allowStartSelectPauseChord { true };
 
     std::optional<PhysicalControl> bindingFor(adapters::ActionId action) const;
+    std::uint8_t modifiersFor(adapters::ActionId action) const noexcept;
+    std::uint8_t heldModifiers(const DeviceLiveState& live) const noexcept;
+    bool isModifierButton(PhysicalButton button) const noexcept;
+    bool isBindingEnabled(adapters::ActionId action, const DeviceLiveState& live, bool rawDevice = false) const noexcept;
+    void setBinding(adapters::ActionId action, PhysicalControl control, std::uint8_t modifiers = 0);
+    void clearBinding(adapters::ActionId action);
     bool hasAnalogDpadBindings() const noexcept;
     bool hasAnalogStickBindings(bool rightStick) const noexcept;
     std::optional<adapters::ActionId> findConflict(
         const PhysicalControl& control,
-        std::optional<adapters::ActionId> ignoringAction = std::nullopt
+        std::optional<adapters::ActionId> ignoringAction = std::nullopt,
+        std::uint8_t modifiers = 0
     ) const;
 
     static MappingProfile createDefaultForConsole(

@@ -65,6 +65,15 @@ enum class PhysicalAxis : std::uint8_t {
     Count,
 };
 
+inline std::optional<PhysicalButton> legacyRawButtonAlias(PhysicalButton button) noexcept {
+    using B = PhysicalButton;
+    constexpr std::array aliases {B::West, B::South, B::East, B::North, B::LeftShoulder,
+        B::RightShoulder, B::Back, B::Start, B::Back, B::Start, B::LeftStick, B::RightStick};
+    if (button < B::RawFirst || button > B::RawLast) return std::nullopt;
+    const auto index = static_cast<std::size_t>(button) - static_cast<std::size_t>(B::RawFirst);
+    return index < aliases.size() ? std::optional{aliases[index]} : std::nullopt;
+}
+
 enum class PhysicalControlKind : std::uint8_t {
     Button = 0,
     AxisPositive,

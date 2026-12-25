@@ -84,6 +84,7 @@ PlatformFrameEvents TvPlatform::pollEvents(input::DeviceRegistry& registry, bool
             routeController(event, registry, events);
         }
     }
+    pollUsbControllers(registry, events);
     if (events.input.focused) collectHeldDirections(registry, events);
     return events;
 }

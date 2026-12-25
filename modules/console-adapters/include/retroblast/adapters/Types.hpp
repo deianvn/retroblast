@@ -58,6 +58,8 @@ enum class ActionId : std::uint16_t {
     RightAnalogRight,
     L3,
     R3,
+    Shift1, // Frontend modifier configuration only; never sent to a core.
+    Shift2,
 };
 
 struct ActionDescriptor {

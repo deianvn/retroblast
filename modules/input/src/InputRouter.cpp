@@ -60,6 +60,7 @@ void InputRouter::updateFrame(
         }
 
         const MappingProfile profile = profiles.resolve(consoleId, *identityOpt, gameId_);
+        const bool rawDevice = identityOpt->individualDeviceKey.starts_with("rawjoy:");
 
         const auto stickMovement = [](const PhysicalControl& control) {
             return control.kind != PhysicalControlKind::Button &&
@@ -73,7 +74,7 @@ void InputRouter::updateFrame(
                 continue;
             }
             const auto bindingOpt = profile.bindingFor(actionDesc.id);
-            if (!bindingOpt.has_value()) {
+            if (!bindingOpt.has_value() || !profile.isBindingEnabled(actionDesc.id, live, rawDevice)) {
                 continue;
             }
             if (!profile.analogEnabled && (actionDesc.isAnalog || stickMovement(*bindingOpt))) continue;
@@ -108,7 +109,7 @@ void InputRouter::updateFrame(
             for (int i = 0; i < 4; ++i) {
                 const auto binding = profile.bindingFor(analog[i]);
                 const int id = adapter_->retroPadIdForAction(dpad[i]);
-                if (binding && binding->kind != PhysicalControlKind::Button &&
+                if (binding && profile.isBindingEnabled(analog[i], live, rawDevice) && binding->kind != PhysicalControlKind::Button &&
                     live.isControlActive(*binding, profile.calibration) && id >= 0 && id < 16) {
                     snapshot.retroPadBitmask |= static_cast<std::uint16_t>(1u << id);
                 }
@@ -121,7 +122,8 @@ void InputRouter::updateFrame(
                 continue;
             }
             const auto bindingOpt = profile.bindingFor(actionDesc.id);
-            const bool held = bindingOpt.has_value() && (profile.analogEnabled || !stickMovement(*bindingOpt)) &&
+            const bool held = bindingOpt.has_value() && profile.isBindingEnabled(actionDesc.id, live, rawDevice) &&
+                (profile.analogEnabled || !stickMovement(*bindingOpt)) &&
                 live.isControlActive(*bindingOpt, profile.calibration);
             const bool pulse = turbo_.evaluate(port, actionDesc.id, held, profile.turboSpeed);
             if (pulse) {

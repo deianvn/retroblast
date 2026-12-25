@@ -68,23 +68,13 @@ void TvFrontendApp::handleEmulatorSettingsInput(const platform::PlatformUiEvent&
     if (ev.command == UiCommand::Back) { popScreen(); return; }
     const bool ps1 = selectedConsole_ == adapters::ConsoleId::PlayStation;
     const bool genesis = selectedConsole_ == adapters::ConsoleId::Genesis && registry_.findCore("clownmdemu");
-    const int visibilityIndex = ps1 || genesis ? 2 : 1;
-    const int count = visibilityIndex + 1;
+    const int count = ps1 || genesis ? 2 : 1;
     if (ev.command == UiCommand::Up || ev.command == UiCommand::Down) {
         emulatorSettingsIndex_ = (emulatorSettingsIndex_ + (ev.command == UiCommand::Up ? count - 1 : 1)) % count;
         return;
     }
     if (ev.command != UiCommand::Left && ev.command != UiCommand::Right && ev.command != UiCommand::Menu && ev.command != UiCommand::Select) return;
     auto updated = *emulatorSettings_;
-    if (emulatorSettingsIndex_ == visibilityIndex) {
-        updated.setHideVirtualControllers(ev.command == UiCommand::Menu || !updated.hideVirtualControllers());
-        std::string error;
-        if (!updated.save(&error)) { statusBanner_ = "SETTINGS SAVE FAILED: " + error; return; }
-        *emulatorSettings_ = std::move(updated);
-        platform_.setHideVirtualControllers(emulatorSettings_->hideVirtualControllers());
-        statusBanner_ = emulatorSettings_->hideVirtualControllers() ? "VIRTUAL CONTROLLERS HIDDEN" : "VIRTUAL CONTROLLERS SHOWN";
-        return;
-    }
     if ((ps1 || genesis) && emulatorSettingsIndex_ == 1) {
         const std::vector<std::string> choices = ps1
             ? std::vector<std::string>{"auto", "mednafen_psx", "pcsx_rearmed"}
@@ -123,25 +113,104 @@ void TvFrontendApp::handleEmulatorSettingsInput(const platform::PlatformUiEvent&
     statusBanner_ = "SAVE HISTORY LIMIT SAVED FOR " + std::string(adapters::consoleMenuName(selectedConsole_));
 }
 
+void TvFrontendApp::setHideVirtualControllers(bool hide) {
+    auto updated = *emulatorSettings_;
+    updated.setHideVirtualControllers(hide);
+    std::string error;
+    if (!updated.save(&error)) { statusBanner_ = "SETTINGS SAVE FAILED: " + error; return; }
+    *emulatorSettings_ = std::move(updated);
+    platform_.setHideVirtualControllers(hide);
+    statusBanner_ = hide ? "VIRTUAL CONTROLLERS HIDDEN" : "VIRTUAL CONTROLLERS SHOWN";
+}
+
+void TvFrontendApp::handleGlobalSettingsInput(const platform::PlatformUiEvent& ev) {
+    using platform::UiCommand;
+    if (ev.command == UiCommand::Back) { popScreen(); return; }
+    const int count = platform::TvPlatform::supportsExclusiveUsbControllers() ? 2 : 1;
+    if (ev.command == UiCommand::Up || ev.command == UiCommand::Down) {
+        globalSettingsIndex_ = (globalSettingsIndex_ + 1) % count;
+        return;
+    }
+    if (globalSettingsIndex_ == 1) {
+        if (ev.command == UiCommand::Select) {
+            usbControllerIndex_ = 0;
+            pushScreen(TvScreen::UsbControllers);
+        }
+        return;
+    }
+    if (ev.command == UiCommand::Left || ev.command == UiCommand::Right ||
+        ev.command == UiCommand::Select || ev.command == UiCommand::Menu) {
+        setHideVirtualControllers(ev.command == UiCommand::Menu || !emulatorSettings_->hideVirtualControllers());
+    }
+}
+
+void TvFrontendApp::renderGlobalSettings(kit2d::Graphics& g, int w, int h) {
+    BitmapFont::drawText(g, "SETTINGS", 64, 42, 241, 245, 249);
+    BitmapFont::drawText(g, "GLOBAL SETTINGS FOR ALL CONSOLES", 64, 90, 148, 163, 184);
+    const auto layout = MenuListLayout::forHeight(h);
+    menuRow(g, w, layout.rowY(0), "HIDE VIRTUAL CONTROLLERS",
+        emulatorSettings_->hideVirtualControllers() ? "ON" : "OFF", globalSettingsIndex_ == 0, layout.rowHeight);
+    if (platform::TvPlatform::supportsExclusiveUsbControllers())
+        menuRow(g, w, layout.rowY(1), "EXCLUSIVE USB CONTROLLERS", "", globalSettingsIndex_ == 1, layout.rowHeight);
+    BitmapFont::drawText(g, "LEFT/RIGHT/OK: CHANGE  MENU: RESET  BACK: RETURN", 64, h - 82, 148, 163, 184);
+}
+
+void TvFrontendApp::handleUsbControllersInput(const platform::PlatformUiEvent& ev) {
+    using platform::UiCommand;
+    if (ev.command == UiCommand::Back) { popScreen(); return; }
+    const auto devices = platform_.usbControllerDevices();
+    if (devices.empty()) return;
+    const auto count = static_cast<int>(devices.size());
+    usbControllerIndex_ = std::clamp(usbControllerIndex_, 0, count - 1);
+    if (ev.command == UiCommand::Up) usbControllerIndex_ = (usbControllerIndex_ + count - 1) % count;
+    if (ev.command == UiCommand::Down) usbControllerIndex_ = (usbControllerIndex_ + 1) % count;
+    if (ev.command == UiCommand::Select) {
+        const auto& device = devices[static_cast<std::size_t>(usbControllerIndex_)];
+        if (!device.supported) { statusBanner_ = device.status; return; }
+        platform_.toggleUsbController(device.path);
+    }
+}
+
+void TvFrontendApp::renderUsbControllers(kit2d::Graphics& g, int w, int h) {
+    BitmapFont::drawText(g, "EXCLUSIVE USB CONTROLLERS", 64, 42, 241, 245, 249);
+    BitmapFont::drawText(g, "DIRECT INPUT WHILE RETROBLAST IS ACTIVE", 64, 88, 148, 163, 184);
+    const auto devices = platform_.usbControllerDevices();
+    if (devices.empty()) {
+        BitmapFont::drawParagraph(g, "CONNECT A USB HID CONTROLLER. ANDROID USB PERMISSION IS REQUESTED AUTOMATICALLY.",
+            64, 156, w - 128, 3, 148, 163, 184);
+    } else {
+        usbControllerIndex_ = std::clamp(usbControllerIndex_, 0, static_cast<int>(devices.size()) - 1);
+        const auto layout = MenuListLayout::forHeight(h, 132, 170, 88, 12);
+        const int first = layout.pageStart(usbControllerIndex_);
+        for (int i = first; i < std::min(static_cast<int>(devices.size()), first + layout.visibleRows); ++i) {
+            const auto& device = devices[static_cast<std::size_t>(i)];
+            const int y = layout.rowY(i - first);
+            menuRow(g, w, y, "", "", usbControllerIndex_ == i, layout.rowHeight);
+            BitmapFont::drawText(g, BitmapFont::fitText(device.name, w - 172), 86, y + 12, 241, 245, 249);
+            BitmapFont::drawText(g, BitmapFont::fitText(device.status, w - 172), 86, y + 52, 148, 163, 184);
+        }
+    }
+    BitmapFont::drawParagraph(g, "OK: SWITCH MODE / RETRY PERMISSION. NORMAL MODE RESTORES ANDROID SHORTCUTS. BACK: RETURN.",
+        64, h - 150, w - 128, 2, 148, 163, 184);
+}
+
 void TvFrontendApp::renderEmulatorSettings(kit2d::Graphics& g, int w, int h) {
     BitmapFont::drawText(g, std::string(adapters::consoleMenuName(selectedConsole_)) + " / SETTINGS", 64, 42, 241, 245, 249);
-    menuRow(g, w, 144, "SAVE HISTORY LIMIT (PER GAME)", std::to_string(emulatorSettings_->saveLimit(selectedConsole_)), emulatorSettingsIndex_ == 0);
-    const bool coreChoice = selectedConsole_ == adapters::ConsoleId::PlayStation ||
-        (selectedConsole_ == adapters::ConsoleId::Genesis && registry_.findCore("clownmdemu"));
-    menuRow(g, w, coreChoice ? 292 : 218, "HIDE VIRTUAL CONTROLLERS",
-        emulatorSettings_->hideVirtualControllers() ? "ON" : "OFF", emulatorSettingsIndex_ == (coreChoice ? 2 : 1));
+    const auto layout = MenuListLayout::forHeight(h);
+    menuRow(g, w, layout.rowY(0), "SAVE HISTORY LIMIT (PER GAME)",
+        std::to_string(emulatorSettings_->saveLimit(selectedConsole_)), emulatorSettingsIndex_ == 0, layout.rowHeight);
     if (selectedConsole_ == adapters::ConsoleId::PlayStation) {
         const auto& preference = emulatorSettings_->ps1Core();
         const std::string name = preference == "auto" ? "AUTO" : preference == "mednafen_psx" ? "BEETLE PSX" : "PCSX-REARMED";
-        menuRow(g, w, 218, "PS1 CORE", name, emulatorSettingsIndex_ == 1);
+        menuRow(g, w, layout.rowY(1), "PS1 CORE", name, emulatorSettingsIndex_ == 1, layout.rowHeight);
         BitmapFont::drawParagraph(g, "AUTO: BEETLE WITH LOCAL BIOS; PCSX FOR HLE OR LOWER-END ANDROID. SAVE STATES REQUIRE THEIR ORIGINAL CORE.", 64, 374, w - 128, 3, 148, 163, 184);
     } else if (selectedConsole_ == adapters::ConsoleId::Genesis && registry_.findCore("clownmdemu")) {
         const auto& preference = emulatorSettings_->genesisCore();
         const std::string name = preference == "auto" ? "AUTO (CLOWNMDEMU)" :
             preference == "clownmdemu" ? "CLOWNMDEMU" : "ARES MEGA DRIVE";
-        menuRow(g, w, 218, "GENESIS CORE", name, emulatorSettingsIndex_ == 1);
+        menuRow(g, w, layout.rowY(1), "GENESIS CORE", name, emulatorSettingsIndex_ == 1, layout.rowHeight);
         BitmapFont::drawParagraph(g, "PRIVATE PROTOTYPE. EACH CORE HAS SEPARATE SAVES. EXISTING ARES PROGRESS IS NOT CONVERTED OR OVERWRITTEN.", 64, 374, w - 128, 3, 148, 163, 184);
-    } else BitmapFont::drawText(g, "CONTROLLER VISIBILITY IS GLOBAL. DEFAULT: ON.", 64, 300, 148, 163, 184);
+    }
     BitmapFont::drawText(g, "LEFT/RIGHT: LIMIT  MENU: RESET  BACK: RETURN", 64, h - 82, 148, 163, 184);
 }
 

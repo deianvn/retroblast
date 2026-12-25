@@ -6,7 +6,47 @@
 
 using namespace retroblast;
 
+void testExclusiveUsbInputRouting() {
+    input::DeviceRegistry registry;
+    platform::TvPlatform tv;
+    platform::PlatformFrameEvents events;
+    constexpr input::DeviceRuntimeId id = -1000042;
+    tv.handleUsbControllerEvent({"connect", std::to_string(id), "Generic USB controller", "rawjoy:usb-hid:1234:5678:unit-0",
+        "4660", "22136"}, registry, events);
+    RB_REQUIRE(events.connectedDevices.size() == 1 && registry.isConnected(id) &&
+        registry.findIdentity(id)->kind == input::ControllerKind::Gamepad,
+        "Direct USB registers an ordinary configurable gamepad, independent of vendor ID");
+    tv.handleUsbControllerEvent({"button", std::to_string(id), "1", "1.0", "", ""}, registry, events);
+    RB_REQUIRE(events.wizardEvents.size() == 1 && events.wizardEvents[0].sourceDeviceId == id &&
+        events.wizardEvents[0].control == input::PhysicalControl::fromRawButton(1) &&
+        registry.stateOf(id).buttons[static_cast<std::size_t>(input::PhysicalButton::South)],
+        "Direct USB buttons preserve raw identity and ordinary compatibility bindings without ID truncation");
+    tv.handleUsbControllerEvent({"axis", std::to_string(id), "0", "-1.0", "", ""}, registry, events);
+    RB_REQUIRE(events.uiEvents.back().command == platform::UiCommand::Left &&
+        events.uiEvents.back().sourceDeviceId == id,
+        "USB D-pad-as-axis can navigate before configuration without Android key translation");
+    tv.handleUsbControllerEvent({"dpad", std::to_string(id), "0", "1.0", "", ""}, registry, events);
+    RB_REQUIRE(events.uiEvents.back().command == platform::UiCommand::Up,
+        "USB hats also feed normal controller navigation");
+    events = {};
+    tv.handleUsbControllerEvent({"disconnect", std::to_string(id), "", "", "", ""}, registry, events);
+    RB_REQUIRE(!registry.isConnected(id) && events.disconnectedDevices == std::vector<input::DeviceRuntimeId>{id},
+        "Pause/unplug disconnects direct USB and clears its held state");
+    events = {};
+    tv.handleUsbControllerEvent({"connect", std::to_string(id), "Generic USB controller", "rawjoy:usb-hid:1234:5678:unit-0",
+        "4660", "22136"}, registry, events);
+    tv.handleUsbControllerEvent({"button", std::to_string(id), "1", "1", "", ""}, registry, events);
+    tv.handleUsbControllerEvent({"disconnect", std::to_string(id), "", "", "", ""}, registry, events);
+    RB_REQUIRE(events.connectedDevices.empty() && events.wizardEvents.empty() && events.uiEvents.empty(),
+        "An entire USB session within one poll cannot leave a phantom connected controller");
+    bool rejected = false;
+    try { tv.handleUsbControllerEvent({"axis", std::to_string(id), "0", "nan", "", ""}, registry, events); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    RB_REQUIRE(rejected, "Invalid USB events fail explicitly instead of fabricating controller state");
+}
+
 void runAll() {
+    testExclusiveUsbInputRouting();
     kit2d::ControllerInfo info;
     info.name = "virtual-search";
     RB_REQUIRE(platform::TvPlatform::isVirtualController(info), "Synthetic search controller is recognized");

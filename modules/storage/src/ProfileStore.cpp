@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <sstream>
 #include <iomanip>
+#include <charconv>
 
 namespace retroblast::storage {
 namespace {
@@ -144,6 +145,16 @@ bool ProfileStore::saveProfiles(
     std::ostringstream out;
     out << "RBPROFILES_V1\n";
     for (const auto& p : profiles) {
+        if (p.modifierButtons[0] && p.modifierButtons[0] == p.modifierButtons[1]) {
+            if (errorOut) *errorOut = "ALT1 and ALT2 must use different buttons.";
+            return false;
+        }
+        for (const auto& [action, mask] : p.bindingModifiers) {
+            if (mask == 0 || mask > 3 || !p.bindingFor(action)) {
+                if (errorOut) *errorOut = "Invalid modifier combination in controller profile.";
+                return false;
+            }
+        }
         out << adapters::consoleKey(p.console) << '|'
             << escapeField(p.controllerTypeKey) << '|'
             << escapeField(p.individualDeviceKey) << '|'
@@ -167,7 +178,19 @@ bool ProfileStore::saveProfiles(
         }
         out << '|' << input::PhysicalControl::fromButton(p.pauseButton).toKey()
             << '|' << (p.allowStartSelectPauseChord ? 1 : 0)
-            << '|' << (p.analogEnabled ? 1 : 0) << '\n';
+            << '|' << (p.analogEnabled ? 1 : 0) << '|';
+        for (std::size_t i = 0; i < p.modifierButtons.size(); ++i) {
+            if (i) out << ',';
+            out << (p.modifierButtons[i] ? input::PhysicalControl::fromButton(*p.modifierButtons[i]).toKey() : "-");
+        }
+        out << '|';
+        first = true;
+        for (const auto& [action, mask] : p.bindingModifiers) {
+            if (!first) out << ',';
+            first = false;
+            out << adapters::actionKey(action) << '=' << static_cast<unsigned>(mask);
+        }
+        out << '\n';
     }
     return writeTextAtomic(layout_.profilesDir() / "controller_profiles.rbcfg", out.str(), errorOut);
 }
@@ -246,6 +269,41 @@ std::vector<input::MappingProfile> ProfileStore::loadProfiles(std::string* error
                 if (actOpt.has_value() && ctrlOpt.has_value()) {
                     profile.bindings[*actOpt] = *ctrlOpt;
                 }
+            }
+        }
+        if (cols.size() > 14) {
+            const auto modifiers = splitBy(cols[14], ',');
+            if (modifiers.size() != profile.modifierButtons.size()) {
+                if (errorOut) *errorOut = "Invalid modifier buttons in controller profile.";
+                return {};
+            }
+            for (std::size_t i = 0; i < modifiers.size(); ++i) {
+                if (modifiers[i] == "-") continue;
+                const auto button = input::PhysicalControl::fromKey(modifiers[i]);
+                if (!button || button->kind != input::PhysicalControlKind::Button) {
+                    if (errorOut) *errorOut = "Invalid ALT modifier button in controller profile.";
+                    return {};
+                }
+                profile.modifierButtons[i] = button->button;
+            }
+            if (profile.modifierButtons[0] && profile.modifierButtons[0] == profile.modifierButtons[1]) {
+                if (errorOut) *errorOut = "ALT1 and ALT2 must use different buttons.";
+                return {};
+            }
+        }
+        if (cols.size() > 15 && !cols[15].empty()) {
+            for (const auto& token : splitBy(cols[15], ',')) {
+                const auto eq = token.find('=');
+                const auto action = adapters::actionFromKey(token.substr(0, eq));
+                unsigned mask = 0;
+                const auto value = std::string_view(token).substr(eq == std::string::npos ? token.size() : eq + 1);
+                const auto parsed = std::from_chars(value.data(), value.data() + value.size(), mask);
+                if (!action || !profile.bindingFor(*action) || parsed.ec != std::errc{} ||
+                    parsed.ptr != value.data() + value.size() || mask == 0 || mask > 3) {
+                    if (errorOut) *errorOut = "Invalid shifted binding in controller profile.";
+                    return {};
+                }
+                profile.bindingModifiers[*action] = static_cast<std::uint8_t>(mask);
             }
         }
         result.push_back(std::move(profile));

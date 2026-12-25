@@ -106,7 +106,9 @@ void TvFrontendApp::handlePauseMenuInput(const platform::PlatformUiEvent& ev) {
     if (ev.command != UiCommand::Select) return;
     switch (entry.action) {
     case PauseAction::Resume: resumeGameplay(); break;
-    case PauseAction::Save: saveHistoryEntry(); break;
+    case PauseAction::Save:
+        if (saveHistoryEntry()) resumeGameplay();
+        break;
     case PauseAction::Load: openLoadHistory(); break;
     case PauseAction::Reset:
         if (emulationHost_.reset()) { statusBanner_ = "GAME RESET"; resumeGameplay(); }

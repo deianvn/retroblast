@@ -31,7 +31,7 @@ constexpr std::array<std::pair<ConsoleId, const char*>, 8> kConsoleNames { {
     { ConsoleId::GameBoyColor, "Game Boy Color" },
 } };
 
-constexpr std::array<std::pair<ActionId, const char*>, 31> kActionKeys { {
+constexpr std::array<std::pair<ActionId, const char*>, 33> kActionKeys { {
     { ActionId::DPadUp, "dpad_up" },
     { ActionId::DPadDown, "dpad_down" },
     { ActionId::DPadLeft, "dpad_left" },
@@ -63,6 +63,8 @@ constexpr std::array<std::pair<ActionId, const char*>, 31> kActionKeys { {
     { ActionId::RightAnalogRight, "right_analog_right" },
     { ActionId::L3, "l3" },
     { ActionId::R3, "r3" },
+    { ActionId::Shift1, "shift_1" },
+    { ActionId::Shift2, "shift_2" },
 } };
 
 } // namespace

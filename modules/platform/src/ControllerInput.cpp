@@ -129,6 +129,11 @@ void TvPlatform::synchronizeControllerVisibility(input::DeviceRegistry& registry
 
 void TvPlatform::connectController(const kit2d::ControllerInfo& info, input::DeviceRegistry& registry,
                                    PlatformFrameEvents& events) {
+    if (!isVirtualController(info) && isAndroidKeyRemote(info)) {
+        if (navigationOnlyDevices_.try_emplace(info.id).second)
+            kit2d::logInfo(("Android key remote captured through remote input: " + info.name).c_str());
+        return;
+    }
     if (hideVirtualControllers_ && isVirtualController(info)) {
         if (navigationOnlyDevices_.try_emplace(info.id).second)
             kit2d::logInfo(("Synthetic TV input kept for navigation only: " + info.name).c_str());
@@ -192,7 +197,7 @@ void TvPlatform::routeController(const kit2d::ControlEvent& event, input::Device
         if (const auto code = physicalButton(button->button))
             routeButton(button->id, *code, button->pressed, registry, events);
     } else if (const auto* raw = std::get_if<kit2d::RawButtonEvent>(&event)) {
-        routeRawButton(*raw, registry, events);
+        routeRawButton(raw->id, raw->button, raw->pressed, raw->mappedDevice, registry, events);
     } else if (const auto* axis = std::get_if<kit2d::AxisEvent>(&event)) {
         if (const auto code = physicalAxis(axis->axis))
             routeAxis(axis->id, *code, axis->value, false, registry, events);
@@ -230,32 +235,27 @@ void TvPlatform::routeButton(input::DeviceRuntimeId device, input::PhysicalButto
     if (command != UiCommand::None) events.uiEvents.push_back({command, device, remote});
 }
 
-void TvPlatform::routeRawButton(const kit2d::RawButtonEvent& event, input::DeviceRegistry& registry,
-                                PlatformFrameEvents& events) {
+void TvPlatform::routeRawButton(input::DeviceRuntimeId device, std::uint8_t button, bool pressed, bool mappedDevice,
+    input::DeviceRegistry& registry, PlatformFrameEvents& events) {
     // Preserve each HID button for remapping even if legacy game bindings share an alias.
-    using Button = input::PhysicalButton;
-    constexpr std::array legacy {
-        Button::West, Button::South, Button::East, Button::North, Button::LeftShoulder, Button::RightShoulder,
-        Button::Back, Button::Start, Button::Back, Button::Start, Button::LeftStick, Button::RightStick
-    };
-    if (navigationOnlyDevices_.contains(event.id)) {
-        if (!event.mappedDevice && event.button < legacy.size())
-            routeButton(event.id, legacy[event.button], event.pressed, registry, events);
+    const auto alias = input::legacyRawButtonAlias(input::PhysicalControl::fromRawButton(button).button);
+    if (navigationOnlyDevices_.contains(device)) {
+        if (!mappedDevice && alias)
+            routeButton(device, *alias, pressed, registry, events);
         return;
     }
-    if (!registry.isConnected(event.id)) return;
-    const auto control = input::PhysicalControl::fromRawButton(event.button);
-    registry.setButtonState(event.id, control.button, event.pressed);
-    events.wizardEvents.push_back({event.id, control, event.pressed, event.pressed ? 1.0f : 0.0f});
+    if (!registry.isConnected(device)) return;
+    const auto control = input::PhysicalControl::fromRawButton(button);
+    registry.setButtonState(device, control.button, pressed);
+    events.wizardEvents.push_back({device, control, pressed, pressed ? 1.0f : 0.0f});
     UiCommand fallback = UiCommand::None;
-    if (!event.mappedDevice && event.button < legacy.size()) {
-        const auto alias = legacy[event.button];
-        registry.setButtonState(event.id, alias, event.pressed);
-        fallback = uiCommandForGamepadButton(alias);
+    if (!mappedDevice && alias) {
+        registry.setButtonState(device, *alias, pressed);
+        fallback = uiCommandForGamepadButton(*alias);
     }
-    if (!event.pressed) return;
-    const auto command = navigationCommand(event.id, control.button, fallback);
-    if (command != UiCommand::None) events.uiEvents.push_back({command, event.id, false});
+    if (!pressed) return;
+    const auto command = navigationCommand(device, control.button, fallback);
+    if (command != UiCommand::None) events.uiEvents.push_back({command, device, false});
 }
 
 void TvPlatform::routeAxis(input::DeviceRuntimeId device, input::PhysicalAxis axis, float value, bool raw,

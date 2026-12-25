@@ -20,7 +20,13 @@ enum class WizardState : std::uint8_t {
     Canceled,
 };
 
-enum class MappingSection { All, Buttons, Analog };
+enum class MappingSection { All, Buttons, Analog, Shift1, Shift2 };
+
+inline std::optional<std::size_t> modifierIndex(MappingSection section) noexcept {
+    if (section == MappingSection::Shift1) return 0;
+    if (section == MappingSection::Shift2) return 1;
+    return std::nullopt;
+}
 
 struct WizardCaptureEvent {
     DeviceRuntimeId sourceDeviceId { 0 };
@@ -91,6 +97,7 @@ public:
 
 private:
     void advanceAfterStep();
+    std::uint8_t heldModifierMask() const noexcept;
 
     MappingSection section_ {MappingSection::All};
     WizardState state_ { WizardState::Inactive };
@@ -104,11 +111,15 @@ private:
     MappingProfile workingProfile_ {};
 
     std::optional<PhysicalControl> pendingReleaseControl_;
+    std::uint8_t pendingModifierMask_ {0};
+    bool pendingAxisReleased_ {false};
     TimePoint holdStarted_ {};
     std::vector<PhysicalButton> reservedButtons_;
     std::vector<std::vector<PhysicalButton>> reservedChords_;
     std::vector<PhysicalButton> heldButtons_;
     std::vector<PhysicalButton> blockedChord_;
+    std::optional<PhysicalButton> cancelHoldButton_;
+    std::optional<TimePoint> cancelHoldStarted_;
     std::optional<adapters::ActionId> lastClearedConflict_;
     std::string lastStatusMessage_;
 };

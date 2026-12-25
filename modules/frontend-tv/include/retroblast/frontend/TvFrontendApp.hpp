@@ -60,6 +60,9 @@ enum class TvScreen : std::uint8_t {
     PauseMenu,
     DisconnectPrompt,
     Loading,
+    GlobalSettings,
+    ModifierButtons,
+    UsbControllers,
 };
 
 struct LaunchOptions {
@@ -216,6 +219,8 @@ private:
     void handleConsoleMenuInput(const platform::PlatformUiEvent& ev);
 
     void handleControllerSetupInput(const platform::PlatformUiEvent& ev);
+    void handleModifierButtonsInput(const platform::PlatformUiEvent& ev);
+    void renderModifierButtons(kit2d::Graphics& g, int w, int h);
     void beginControllerSection(input::MappingSection section);
     void renderControllerConfiguration(kit2d::Graphics& g, int w, int h, bool recording);
     void renderKeyboardConfiguration(kit2d::Graphics& g, int w, int h, bool recording);
@@ -302,6 +307,11 @@ private:
     void commitSaveName();
     void handleEmulatorSettingsInput(const platform::PlatformUiEvent& ev);
     void renderEmulatorSettings(kit2d::Graphics& g, int w, int h);
+    void handleGlobalSettingsInput(const platform::PlatformUiEvent& ev);
+    void renderGlobalSettings(kit2d::Graphics& g, int w, int h);
+    void handleUsbControllersInput(const platform::PlatformUiEvent& ev);
+    void renderUsbControllers(kit2d::Graphics& g, int w, int h);
+    void setHideVirtualControllers(bool hide);
     void openNavigationSetup(input::DeviceRuntimeId device = 0);
     void startNextNavigationSetup();
     void finishNavigationSetup();
@@ -401,6 +411,7 @@ private:
     std::optional<input::DeviceIdentity> setupController_;
     bool mappingAutoSaveAttempted_ {false};
     int controllerSetupSection_ {0};
+    int modifierSettingsIndex_ {0};
     float controllerTilt_ {0};
     int videoSettingsIndex_ { 0 };
     int aspectMode_ { 0 }; // core aspect, 4:3, fill screen
@@ -408,10 +419,13 @@ private:
     bool linearFiltering_ { false };
     std::vector<adapters::CoreOption> savedCoreOptions_;
     int consoleListIndex_ { 0 };
+    bool libraryActionsFocused_ { false };
+    int libraryActionIndex_ { 0 };
+    int globalSettingsIndex_ { 0 };
+    int usbControllerIndex_ { 0 };
     int gameListIndex_ { 0 };
     int gameListScroll_ { 0 };
     bool gameActionsFocused_ { false };
-    int gameActionIndex_ { 0 };
     int coreSettingsIndex_ { 0 };
     int coreSettingsScroll_ { 0 };
     AddSourceModalState addSourceModal_ {};

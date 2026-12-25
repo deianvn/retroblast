@@ -36,6 +36,58 @@ std::optional<PhysicalControl> MappingProfile::bindingFor(adapters::ActionId act
     return it->second;
 }
 
+std::uint8_t MappingProfile::modifiersFor(adapters::ActionId action) const noexcept {
+    const auto found = bindingModifiers.find(action);
+    return found == bindingModifiers.end() ? 0 : found->second;
+}
+
+std::uint8_t MappingProfile::heldModifiers(const DeviceLiveState& live) const noexcept {
+    std::uint8_t mask = 0;
+    for (std::size_t i = 0; i < modifierButtons.size(); ++i)
+        if (modifierButtons[i] && live.buttons[static_cast<std::size_t>(*modifierButtons[i])])
+            mask |= static_cast<std::uint8_t>(1u << i);
+    return mask;
+}
+
+bool MappingProfile::isModifierButton(PhysicalButton button) const noexcept {
+    return std::any_of(modifierButtons.begin(), modifierButtons.end(),
+        [&](const auto& modifier) { return modifier == button; });
+}
+
+bool MappingProfile::isBindingEnabled(adapters::ActionId action, const DeviceLiveState& live, bool rawDevice) const noexcept {
+    const auto binding = bindingFor(action);
+    if (!binding) return false;
+    const auto sameButton = [&](PhysicalButton first, PhysicalButton second) {
+        return first == second || (rawDevice &&
+            (legacyRawButtonAlias(first) == second || legacyRawButtonAlias(second) == first));
+    };
+    if (binding->kind == PhysicalControlKind::Button)
+        for (const auto modifier : modifierButtons)
+            if (modifier && sameButton(binding->button, *modifier)) return false;
+    const auto required = modifiersFor(action);
+    const auto held = heldModifiers(live);
+    if (required) return required == held;
+    if (!held) return true;
+    for (const auto& [shiftedAction, modifiers] : bindingModifiers) {
+        const auto shifted = bindingFor(shiftedAction);
+        if (modifiers && shifted && (*shifted == *binding ||
+            (shifted->kind == PhysicalControlKind::Button && binding->kind == PhysicalControlKind::Button &&
+                sameButton(shifted->button, binding->button)))) return false;
+    }
+    return true;
+}
+
+void MappingProfile::setBinding(adapters::ActionId action, PhysicalControl control, std::uint8_t modifiers) {
+    bindings[action] = control;
+    if (modifiers) bindingModifiers[action] = modifiers;
+    else bindingModifiers.erase(action);
+}
+
+void MappingProfile::clearBinding(adapters::ActionId action) {
+    bindings.erase(action);
+    bindingModifiers.erase(action);
+}
+
 bool MappingProfile::hasAnalogDpadBindings() const noexcept { return hasAnalogStickBindings(false); }
 
 bool MappingProfile::hasAnalogStickBindings(bool rightStick) const noexcept {
@@ -54,13 +106,14 @@ bool MappingProfile::hasAnalogStickBindings(bool rightStick) const noexcept {
 
 std::optional<adapters::ActionId> MappingProfile::findConflict(
     const PhysicalControl& control,
-    std::optional<adapters::ActionId> ignoringAction
+    std::optional<adapters::ActionId> ignoringAction,
+    std::uint8_t modifiers
 ) const {
     for (const auto& [action, bound] : bindings) {
         if (ignoringAction.has_value() && action == *ignoringAction) {
             continue;
         }
-        if (bound == control) {
+        if (bound == control && modifiersFor(action) == modifiers) {
             return action;
         }
     }

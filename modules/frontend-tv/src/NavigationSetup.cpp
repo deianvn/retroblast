@@ -122,15 +122,13 @@ void TvFrontendApp::renderNavigationSetup(kit2d::Graphics& g, int w, int h) {
     } else {
         BitmapFont::drawText(g, navigationController_->displayName, 64, 154, 45, 212, 191);
         const char* steps[] {"OK", "BACK", "UP", "DOWN", "LEFT", "RIGHT", "MENU HOTKEY"};
-        BitmapFont::drawTextCentered(g, std::string("HOLD ") + steps[std::clamp(navigationWizard_.step(),0,6)] + " FOR 2 SECONDS", w / 2, 264, 241, 245, 249);
+        BitmapFont::drawTextCentered(g, steps[std::clamp(navigationWizard_.step(),0,6)],
+            w / 2, 264, 241, 245, 249, 255, BitmapFont::kPromptTextScale);
         BitmapFont::drawTextCentered(g, navigationWizard_.status(), w / 2, 338, 148, 163, 184);
         g.setColor(49, 65, 85, 255);
         g.fillRect({w / 2 - 180, 376, 360, 10});
         g.setColor(45, 212, 191, 255);
         g.fillRect({w / 2 - 180, 376, static_cast<int>(360 * navigationWizard_.holdProgress()), 10});
-        const bool remote = navigationController_->runtimeId == input::kTvRemoteController;
-        BitmapFont::drawTextCentered(g, remote ? "HOLD ONE REMOTE BUTTON, THEN RELEASE. BACK MAY BE REUSED FOR MENU." :
-            "HOLD ONE BUTTON OR A COMBINATION, THEN RELEASE", w / 2, 400, 148, 163, 184);
     }
     const bool remote = navigationController_ && navigationController_->runtimeId == input::kTvRemoteController;
     BitmapFont::drawText(g, remote ? "SHORT REMOTE BACK / KEYBOARD ESC: CANCEL" :

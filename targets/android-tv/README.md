@@ -45,6 +45,11 @@ The APK is labelled **RetroBlast TV - PRIVATE PROTOTYPE**. Prototype mode disabl
 Release variants, and CMake rejects it outside Android Debug builds. Omitting the
 property keeps ares and removes any previously staged prototype binary/notices.
 Neither Apple targets nor normal release builds include ClownMDEmu.
+Preserve `-PgenesisPrototype=true` on every update of an existing private test
+installation. Replacing it with an ordinary debug APK removes the faster Genesis
+core and its selector, even though saved preferences remain; ares is then used
+instead. Before comparing performance, verify the installed app label and active
+Genesis core, not just the unchanged Android version number.
 
 In the prototype, **Sega Genesis → SETTINGS → GENESIS CORE** switches between
 Auto/ClownMDEmu and ares. Each core has separate battery and state histories;
@@ -93,18 +98,71 @@ than claiming access was enabled.
 
 ## Device verification
 
+### Exclusive USB gamepads and clone controllers
+
+1. Start RetroBlast with the controller plugged in, or connect it while the app
+   is active. Eligible non-boot USB HIDs automatically request Android USB
+   permission; another configured gamepad is not required.
+2. Approve the Android permission dialog. If the clone's buttons cannot operate
+   that dialog, use the TV remote or TV buttons for this system approval.
+3. Supported gamepads enter navigation registration automatically. Hold each
+   requested input for two seconds and release it, then use that controller for
+   normal controller setup and gameplay. A D-pad encoded as X/Y axes is supported.
+4. Home **Settings → Exclusive USB Controllers** lists devices, capture state
+   and errors. Select a row and press OK to enable/disable capture or retry
+   permission. Denial keeps normal input; normal mode restores Android shortcuts.
+5. Press Home to leave the app: pending reads stop, the interface is released and
+   Android's kernel input driver is reconnected. Return to RetroBlast to reacquire
+   opted-in devices and reuse saved profiles. Also verify unplug/replug and that
+   no game buttons remain held. If reconnection is rejected, the app reports it;
+   unplug/replug the controller.
+
+The mode is remembered per vendor/product model, not hardcoded to `081f:e401`.
+Profiles use a serial number where present; identical serial-less devices use a
+model-local ordinal, so swapping them can swap their individual profiles.
+Existing SDL/Android mappings are kept separately.
+
+Supported layouts currently require one configuration and one non-boot HID
+interface with an interrupt IN endpoint. The HID parser handles variable buttons,
+absolute axes, eight-way hats, report IDs and padding. Composite devices,
+keyboard/media collections, proprietary formats, relative axes and multi-packet
+reports are explicitly unsupported, not silently guessed. Do not promise every
+USB controller works. Other USB devices and Bluetooth controllers are not claimed.
+
+USB host mode and debugging can interact on some TV firmware. If the controller
+disappears when debugging is enabled, install the APK first, disable debugging,
+then connect and test the controller. Wireless debugging is not required at run
+time. On-device capture/release behavior still needs verification on the target
+TV; Mac HID decoding alone does not establish Android ownership support.
+
+### Navigation, mapping and visibility
+
 For IR remote setup, open **RECONFIGURE NAVIGATION**, release the opening button,
 then hold and release each requested control for two seconds. A short Back cancels;
 a held Back is captured normally. Back can also be the in-game Menu hotkey.
 Home/Power/Volume/voice-assistant keys stay under Android control. Configuring the
 remote does not create another player-assignment device.
+Key-only IR/DPAD devices exposed by Android as SDL joysticks are kept out of
+gamepad registration. Their keys use the same **TV Remote** identity for default
+navigation and capture. To remap them, open **SELECT CONSOLE → Right →
+Reconfigure Navigation** (directly below Settings in the home Actions panel);
+the wizard should show **TV Remote**, not `ir_keypad0_0`.
 
-**SETTINGS → HIDE VIRTUAL CONTROLLERS** defaults to **ON**. Any controller whose
+Home **SETTINGS → HIDE VIRTUAL CONTROLLERS** defaults to **ON** and is not shown
+in per-core Settings. Any controller whose
 name contains `virtual` (case-insensitive) is kept for navigation only, not setup
 or player assignment. The global preference is saved and takes effect immediately;
 turn it Off to show these controllers again. Real gamepads are not filtered by
 their Linux `virtual` path.
 Transient status messages clear after five seconds.
+
+For limited-button gamepads, open **<console> → Configure Controller → Modifier
+Buttons**. **ALT1** and **ALT2** independently select optional dedicated modifier
+buttons. Hold each for two seconds and release to save; Menu clears the selected
+slot. Then use **Buttons** setup to record ALT1+an input, ALT2+an input, or both
+modifiers+an input. These combinations replace that input's unshifted action;
+the modifier itself never reaches the game. Existing profiles remain unchanged
+until configured. Cancelled setup does not overwrite the saved mapping.
 
 - Appears only in the Android TV Leanback launcher (`LEANBACK_LAUNCHER`).
 - Navigates Console Library, Game List, Controls Wizard, and Assignment screen via TV remote D-Pad/Select/Back AND Bluetooth gamepads.

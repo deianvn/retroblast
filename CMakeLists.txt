@@ -201,6 +201,7 @@ add_library(retroblast_platform STATIC
     modules/platform/src/ControllerInput.cpp
     modules/platform/src/KeyboardInput.cpp
     modules/platform/src/RemoteInput.cpp
+    modules/platform/src/UsbControllerInput.cpp
 )
 if(CMAKE_SYSTEM_NAME STREQUAL "tvOS")
     target_sources(retroblast_platform PRIVATE targets/tvos/TvOsStorageBridge.mm)

@@ -139,7 +139,11 @@ public:
         if (waitingForNeutral_) return "Release all buttons to begin.";
         if (!release_.empty() || axisRelease_) return "Captured. Release the control to continue.";
         if (!error_.empty()) return error_;
-        return (candidate_ || axisCandidate_) ? "Keep holding until the bar fills." : "Hold the button for 2 seconds.";
+        if (candidate_ || axisCandidate_) return "Keep holding until the bar fills.";
+        if (step_ == 6) return device_.controllerTypeKey == "android_tv_remote"
+            ? "Hold one button for 2 seconds. Back is allowed."
+            : "Hold a button or combination for 2 seconds.";
+        return "Hold one input for 2 seconds, then release.";
     }
 private:
     DeviceIdentity device_;

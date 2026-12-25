@@ -8,6 +8,7 @@
 
 #include "retroblast/adapters/NesAdapter.hpp"
 #include "retroblast/frontend/FocusGraph.hpp"
+#include "retroblast/frontend/BitmapFont.hpp"
 #include "retroblast/frontend/ControllerDiagram.hpp"
 #include "retroblast/frontend/MenuListLayout.hpp"
 #include "retroblast/frontend/GameGenieKeyboard.hpp"
@@ -43,6 +44,15 @@ void waitForLoading(TvFrontendApp& app) {
     RB_REQUIRE(!app.isLoading(), "Background ROM loading completes");
 }
 TvScreen settledScreen(TvFrontendApp& app) { waitForLoading(app); return app.currentScreen(); }
+void captureControllerUi(TvFrontendApp& app, const std::string& name) {
+    app.renderSingleFrame();
+    const auto* directory = std::getenv("RETROBLAST_CAPTURE_CONTROLLER_UI");
+    if (!directory) return;
+    std::filesystem::create_directories(directory);
+    const auto image = std::filesystem::path(directory) / (name + ".bmp");
+    kit2d::testing::saveFrame(image.string().c_str());
+}
+
 void captureNavigationDirections(TvFrontendApp& app, retroblast::input::DeviceRuntimeId id) {
     using namespace retroblast::input;
     if (app.currentScreen() != TvScreen::NavigationSetup) return;
@@ -303,6 +313,24 @@ private:
     std::map<std::string, std::vector<std::uint8_t>> files_;
 };
 
+void testMenuTextFitting() {
+    const std::string path = "/storage/emulated/0/Игры/NES";
+    const std::string expected = "...Игры/NES";
+    const int width = BitmapFont::measureWidth(expected);
+    RB_REQUIRE(BitmapFont::fitTextSuffix(path, width) == expected,
+        "Long source paths retain their UTF-8 folder suffix with a leading ellipsis");
+    RB_REQUIRE(BitmapFont::fitTextSuffix("/NES", width) == "/NES",
+        "Short source paths remain unchanged");
+    for (int available = 0; available <= width; ++available)
+        RB_REQUIRE(BitmapFont::measureWidth(BitmapFont::fitTextSuffix(path, available)) <= available,
+            "Source path fitting respects the actual column width, including narrow columns");
+    const std::string prompt = "Right Stick Down";
+    const int promptWidth = BitmapFont::measureWidth("Right Stick", BitmapFont::kPromptTextScale);
+    const auto fitted = BitmapFont::fitText(prompt, promptWidth, BitmapFont::kPromptTextScale);
+    RB_REQUIRE(fitted != prompt && BitmapFont::measureWidth(fitted, BitmapFont::kPromptTextScale) <= promptWidth,
+        "Enlarged mapping prompts are fitted using their displayed font size");
+}
+
 void testFocusGraphNavigation() {
     FocusGraph graph;
     // 3x2 console grid
@@ -405,9 +433,12 @@ void testPrivateGenesisSettingsAndSaveIsolation() {
     RB_REQUIRE(app.emulatorSettings().genesisCore() == "ares_md", "Genesis selector can restore ares");
     app.dispatchUiEvent({UiCommand::Down, 0, true});
     app.dispatchUiEvent({UiCommand::Right, 0, true});
-    RB_REQUIRE(!app.emulatorSettings().hideVirtualControllers(), "Settings can show virtual controllers");
+    RB_REQUIRE(app.emulatorSettings().saveLimit(ConsoleId::Genesis) == EmulatorSettings::kDefaultSaveLimit + 1 &&
+        app.emulatorSettings().hideVirtualControllers(),
+        "Core-choice settings wrap to save history without exposing global controller visibility");
     app.dispatchUiEvent({UiCommand::Menu, 0, true});
-    RB_REQUIRE(app.emulatorSettings().hideVirtualControllers(), "Menu resets virtual-controller filtering to its enabled default");
+    RB_REQUIRE(app.emulatorSettings().saveLimit(ConsoleId::Genesis) == EmulatorSettings::kDefaultSaveLimit,
+        "Per-core Menu still resets save history");
     app.renderSingleFrame();
     app.shutdown();
     std::filesystem::remove_all(root);
@@ -423,7 +454,8 @@ void testIrRemoteNavigationCapture() {
     TvFrontendApp app;
     std::string error;
     RB_REQUIRE(app.initialize(options, &error), "Initialize IR navigation fixture: " + error);
-    app.dispatchUiEvent({UiCommand::Up, 0, true});
+    app.dispatchUiEvent({UiCommand::Right, 0, true});
+    app.dispatchUiEvent({UiCommand::Down, 0, true});
     app.dispatchUiEvent({UiCommand::Select, 0, true});
     RB_REQUIRE(app.currentScreen() == TvScreen::NavigationSetup, "Open navigation setup from remote menu input");
     const input::RemoteKey keys[] {input::RemoteKey::Select, input::RemoteKey::Back,
@@ -473,7 +505,199 @@ void testHeadlessAppWithKit2d() {
     std::filesystem::remove_all(dataDir);
 }
 
-void testKitfsBrowseAndLaunchRomEndToEnd() {
+void testModifierButtonsConfiguration() {
+    using namespace retroblast::input;
+    const auto root = std::filesystem::temp_directory_path() / "retroblast_modifier_buttons";
+    std::filesystem::remove_all(root);
+    LaunchOptions options;
+    options.hidden = true;
+    options.dataDirOverride = root;
+    TvFrontendApp app;
+    std::string error;
+    RB_REQUIRE(app.initialize(options, &error), "Initialize modifier configuration: " + error);
+    DeviceIdentity pad;
+    pad.runtimeId = 8084;
+    pad.controllerTypeKey = "generic_gamepad";
+    pad.individualDeviceKey = "modifier_ui_pad";
+    pad.baseName = "SNES Clone";
+    app.deviceRegistry().registerDevice(pad);
+    auto ui = [&](UiCommand command, bool remote = false) { app.dispatchUiEvent({command, remote ? 0 : pad.runtimeId, remote}); };
+    auto event = [&](PhysicalButton button, bool pressed) {
+        app.dispatchControllerEvent({pad.runtimeId, PhysicalControl::fromButton(button), pressed, pressed ? 1.0f : 0.0f});
+    };
+    auto hold = [&](PhysicalButton button) {
+        event(button, true);
+        app.updateControllerMapping(MappingWizard::Clock::now() + std::chrono::seconds(2));
+        event(button, false);
+    };
+    for (int i = 0; i < 3; ++i) ui(UiCommand::Down);
+    ui(UiCommand::Select); ui(UiCommand::Down); ui(UiCommand::Select);
+    RB_REQUIRE(app.currentScreen() == TvScreen::ControllerSetup, "Open N64 controller configuration");
+    ui(UiCommand::Down); ui(UiCommand::Down); ui(UiCommand::Select);
+    RB_REQUIRE(app.currentScreen() == TvScreen::ModifierButtons, "Third section opens Modifier Buttons");
+    captureControllerUi(app, "modifier_buttons");
+    ui(UiCommand::Select);
+    RB_REQUIRE(app.mappingWizard().section() == MappingSection::Shift1, "First row configures Shift 1 independently");
+    captureControllerUi(app, "alt1_capture");
+    hold(PhysicalButton::LeftShoulder);
+    ProfileStore store(StorageLayout::fromSingleRoot(root));
+    RB_REQUIRE(app.currentScreen() == TvScreen::ModifierButtons &&
+        store.loadProfiles()[0].modifierButtons[0] == PhysicalButton::LeftShoulder,
+        "Modifier saves automatically after the two-second hold and release");
+    ui(UiCommand::Down); ui(UiCommand::Select);
+    hold(PhysicalButton::LeftShoulder);
+    RB_REQUIRE(app.currentScreen() == TvScreen::ControlsWizard &&
+        !app.mappingWizard().workingProfile().modifierButtons[1],
+        "Second modifier rejects reusing the first modifier's button");
+    ui(UiCommand::Back, true);
+    ui(UiCommand::Select);
+    hold(PhysicalButton::RightShoulder);
+    ui(UiCommand::Menu);
+    RB_REQUIRE(!store.loadProfiles()[0].modifierButtons[1] &&
+        store.loadProfiles()[0].modifierButtons[0] == PhysicalButton::LeftShoulder,
+        "Clear removes only the selected optional modifier");
+    ui(UiCommand::Select); hold(PhysicalButton::RightShoulder);
+    ui(UiCommand::Back);
+    ui(UiCommand::Left); ui(UiCommand::Select);
+    while (app.mappingWizard().currentAction()->id != ActionId::CameraLeft) ui(UiCommand::Right, true);
+    event(PhysicalButton::LeftShoulder, true);
+    event(PhysicalButton::South, true);
+    captureControllerUi(app, "alt_combination_capture");
+    app.updateControllerMapping(MappingWizard::Clock::now() + std::chrono::seconds(2));
+    event(PhysicalButton::South, false);
+    RB_REQUIRE(app.mappingWizard().awaitingRelease(), "UI capture waits for the Shift button to release too");
+    event(PhysicalButton::LeftShoulder, false);
+    while (app.currentScreen() == TvScreen::ControlsWizard) ui(UiCommand::Right, true);
+    const auto saved = store.loadProfiles();
+    RB_REQUIRE(saved.size() == 1 && saved[0].modifierButtons[1] == PhysicalButton::RightShoulder &&
+        saved[0].modifiersFor(ActionId::CameraLeft) == 1 &&
+        saved[0].bindingFor(ActionId::CameraLeft) == PhysicalControl::fromButton(PhysicalButton::South) &&
+        saved[0].bindingFor(ActionId::A) == PhysicalControl::fromButton(PhysicalButton::South),
+        "Normal Buttons setup saves Shift+A for C-Left while retaining the ordinary A mapping");
+    app.shutdown();
+    std::filesystem::remove_all(root);
+}
+
+void testUsbControllerOnlyNavigationSetup() {
+    using namespace retroblast::input;
+    const auto root = std::filesystem::temp_directory_path() / "retroblast_usb_only_setup";
+    std::filesystem::remove_all(root);
+    LaunchOptions options;
+    options.hidden = true;
+    options.dataDirOverride = root;
+    TvFrontendApp app;
+    std::string error;
+    RB_REQUIRE(app.initialize(options, &error), "Initialize first-controller USB setup: " + error);
+    TvPlatform bridge;
+    const std::string id = "-1000042";
+    auto send = [&](const std::vector<std::string>& record) {
+        PlatformFrameEvents events;
+        bridge.handleUsbControllerEvent(record, app.deviceRegistry(), events);
+        if (record[0] == "button" || record[0] == "axis")
+            RB_REQUIRE(!events.wizardEvents.empty() && events.wizardEvents[0].sourceDeviceId == -1000042,
+                "USB events reach navigation capture with their full device identity");
+        for (const auto& device : events.connectedDevices) app.dispatchDeviceConnected(device);
+        for (auto device : events.disconnectedDevices) app.dispatchDeviceDisconnected(device);
+        app.dispatchControllerInputBatch(events.wizardEvents, events.uiEvents);
+    };
+    send({"connect", id, "USB gamepad", "rawjoy:usb-hid:081f:e401:unit-0", "2079", "58369"});
+    RB_REQUIRE(app.currentScreen() == TvScreen::NavigationSetup,
+        "First exclusive USB controller opens its own navigation registration without another input device");
+    for (const auto& record : std::vector<std::vector<std::string>>{
+            {"button", id, "0", "1", "", ""}, {"button", id, "1", "1", "", ""},
+            {"axis", id, "1", "-1", "", ""}, {"axis", id, "1", "1", "", ""},
+            {"axis", id, "0", "-1", "", ""}, {"axis", id, "0", "1", "", ""},
+            {"button", id, "9", "1", "", ""}}) {
+        send(record);
+        app.updateControllerMapping(MappingWizard::Clock::now() + std::chrono::seconds(2));
+        auto release = record;
+        release[3] = "0";
+        send(release);
+    }
+    RB_REQUIRE(app.currentScreen() == TvScreen::ConsoleLibrary,
+        "USB raw buttons and axes complete all seven navigation prompts with no keyboard or second gamepad");
+    ProfileStore store(StorageLayout::fromSingleRoot(root));
+    const auto saved = store.loadNavigationProfiles();
+    RB_REQUIRE(saved.size() == 1 && saved[0].individualDeviceKey == "rawjoy:usb-hid:081f:e401:unit-0" &&
+        saved[0].dpad[0] == PhysicalControl::fromAxis(PhysicalAxis::LeftY, false),
+        "Exclusive USB navigation uses a persistent controller identity and retains D-pad axes");
+    send({"disconnect", id, "", "", "", ""});
+    send({"connect", id, "USB gamepad", "rawjoy:usb-hid:081f:e401:unit-0", "2079", "58369"});
+    RB_REQUIRE(app.currentScreen() == TvScreen::ConsoleLibrary,
+        "USB reacquisition after pause reuses navigation instead of demanding a second setup");
+    app.shutdown();
+    std::filesystem::remove_all(root);
+}
+
+void testHomeGlobalSettings() {
+    const auto root = std::filesystem::temp_directory_path() / "retroblast_home_global_settings";
+    std::filesystem::remove_all(root);
+    LaunchOptions options;
+    options.hidden = true;
+    options.dataDirOverride = root;
+    {
+        TvFrontendApp app;
+        std::string error;
+        RB_REQUIRE(app.initialize(options, &error), "Initialize home settings: " + error);
+        auto send = [&](UiCommand command) { app.dispatchUiEvent({command, 0, true}); };
+        send(UiCommand::Down);
+        send(UiCommand::Right);
+        app.renderSingleFrame();
+        send(UiCommand::Select);
+        RB_REQUIRE(app.currentScreen() == TvScreen::GlobalSettings, "Right then OK opens home Settings");
+        RB_REQUIRE(app.emulationHost().state() == retroblast::host::HostState::Idle,
+            "Global settings do not load a console core");
+        send(UiCommand::Select);
+        RB_REQUIRE(!app.emulatorSettings().hideVirtualControllers(), "First setting changes global visibility");
+        send(UiCommand::Down);
+        app.renderSingleFrame();
+        send(UiCommand::Select);
+        RB_REQUIRE(app.currentScreen() == TvScreen::GlobalSettings && app.emulatorSettings().hideVirtualControllers(),
+            "Settings only contains global visibility, not navigation configuration");
+        send(UiCommand::Select);
+        send(UiCommand::Back);
+        RB_REQUIRE(app.currentScreen() == TvScreen::ConsoleLibrary, "Back returns to home Actions");
+        send(UiCommand::Down);
+        app.renderSingleFrame();
+        send(UiCommand::Select);
+        RB_REQUIRE(app.currentScreen() == TvScreen::NavigationSetup, "Second home action configures navigation below Settings");
+        send(UiCommand::Back);
+        RB_REQUIRE(app.currentScreen() == TvScreen::ConsoleLibrary, "Cancelling navigation returns directly to home Actions");
+        send(UiCommand::Back);
+        send(UiCommand::Select);
+        RB_REQUIRE(app.currentScreen() == TvScreen::ConsoleMenu && app.selectedConsole() == ConsoleId::Snes,
+            "Back leaves Actions and preserves the highlighted console");
+        for (int i = 0; i < 3; ++i) send(UiCommand::Down);
+        send(UiCommand::Select);
+        send(UiCommand::Down);
+        send(UiCommand::Right);
+        RB_REQUIRE(app.currentScreen() == TvScreen::EmulatorSettings &&
+            app.emulatorSettings().saveLimit(ConsoleId::Snes) == EmulatorSettings::kDefaultSaveLimit + 1 &&
+            !app.emulatorSettings().hideVirtualControllers(),
+            "Per-core settings wrap within save history without changing global visibility");
+        app.renderSingleFrame();
+        send(UiCommand::Back);
+        send(UiCommand::Back);
+        send(UiCommand::Menu);
+        send(UiCommand::Select);
+        RB_REQUIRE(app.currentScreen() == TvScreen::GlobalSettings, "Menu also opens the home Actions panel");
+        app.shutdown();
+    }
+    {
+        TvFrontendApp restarted;
+        std::string error;
+        RB_REQUIRE(restarted.initialize(options, &error), "Restart home settings: " + error);
+        RB_REQUIRE(!restarted.emulatorSettings().hideVirtualControllers(), "Global visibility persists after restart");
+        restarted.dispatchUiEvent({UiCommand::Right, 0, true});
+        restarted.dispatchUiEvent({UiCommand::Select, 0, true});
+        restarted.dispatchUiEvent({UiCommand::Menu, 0, true});
+        RB_REQUIRE(restarted.emulatorSettings().hideVirtualControllers(), "Menu resets visibility to On");
+        restarted.shutdown();
+    }
+    std::filesystem::remove_all(root);
+}
+
+void testKitfsSourceDirectoryAndLaunchRomEndToEnd() {
     const auto root = std::filesystem::temp_directory_path() / "retroblast_ui_kitfs_browse";
     std::filesystem::remove_all(root);
     const auto dataDir = root / "data";
@@ -495,35 +719,28 @@ void testKitfsBrowseAndLaunchRomEndToEnd() {
     std::string err;
     RB_REQUIRE(app.initialize(opts, &err), "Init TvFrontendApp: " + err);
 
-    // Console-only Home -> NES -> ROMs -> Browse for ROM file.
+    // Home -> NES -> ROMs preselects Change Source Directory without a configured source.
     for (int i = 0; i < 2; ++i) app.dispatchUiEvent({ UiCommand::Select, 0, true });
-        app.dispatchUiEvent({ UiCommand::Right, 0, true });
-        app.dispatchUiEvent({ UiCommand::Select, 0, true });
-    RB_REQUIRE(settledScreen(app) == TvScreen::FileBrowser, "Entered KitFS FileBrowser through ROMs");
+    app.renderSingleFrame();
+    app.dispatchUiEvent({ UiCommand::Select, 0, true });
+    RB_REQUIRE(settledScreen(app) == TvScreen::FileBrowser, "OK opens the preselected source directory action");
     RB_REQUIRE(app.browserController() != nullptr, "BrowserController available");
+    RB_REQUIRE(app.browserController()->mode() == kitfs::ui::BrowserMode::SelectDirectory,
+        "ROMS offers directory selection instead of single-ROM browsing");
 
-    // Open externalDir and render a frame through KitFS BrowserView + kit2d SpriteBatch.
     RB_REQUIRE(app.browserController()->openPath(externalDir.string()), "Opened externalDir in KitFS");
     app.renderSingleFrame();
-
-    // The console ROM filter hides unrelated files before selection.
-    int readmeIdx = -1;
-    int romIdx = -1;
-    const auto& rows = app.browserController()->rows();
-    for (int i = 0; i < static_cast<int>(rows.size()); ++i) {
-        if (rows[static_cast<std::size_t>(i)].label == "readme.txt") readmeIdx = i;
-        if (rows[static_cast<std::size_t>(i)].label == "Adventure.nes") romIdx = i;
-    }
-    RB_REQUIRE(readmeIdx < 0 && romIdx >= 0, "ROM filter shows Adventure.nes and hides readme.txt");
-
-    // Confirm Adventure.nes -> identifies ROM, adds to LibraryIndex, transitions to AssignControllers.
-    app.browserController()->activateFileRow(romIdx);
+    app.dispatchUiEvent({ UiCommand::Start, 0, true });
+    RB_REQUIRE(app.currentScreen() == TvScreen::ConsoleGames, "Choosing a source returns to ROMS");
+    const auto games = app.libraryIndex().gamesForConsole(ConsoleId::Nes);
+    RB_REQUIRE(games.size() == 1 && games[0].title() == "Adventure", "Source scan indexes ROMs, not unrelated files");
+    app.dispatchUiEvent({ UiCommand::Back, 0, true });
+    app.dispatchUiEvent({ UiCommand::Select, 0, true });
+    app.dispatchUiEvent({ UiCommand::Select, 0, true });
     RB_REQUIRE(
         settledScreen(app) == TvScreen::AssignControllers,
-        "Opening .nes ROM in KitFS launches into AssignControllers"
+        "Reopening ROMS with a configured source focuses the first game, which launches normally"
     );
-    const auto games = app.libraryIndex().gamesForConsole(ConsoleId::Nes);
-    RB_REQUIRE(games.size() == 1 && games[0].title() == "Adventure", "Browsed ROM indexed cleanly");
 
     app.shutdown();
     std::filesystem::remove_all(root);
@@ -560,7 +777,7 @@ void testKitfsSetCoreRomsFolderAndRemoteAuthEndToEnd() {
         app.dispatchUiEvent({ UiCommand::Select, 0, true });
         RB_REQUIRE(settledScreen(app) == TvScreen::ConsoleGames, "Entered NES ConsoleGames");
 
-        // With no games, Right still opens Actions; another Right selects the source folder.
+        // The only action stays selected even after repeated Right.
         app.dispatchUiEvent({ UiCommand::Right, 0, true });
         app.dispatchUiEvent({ UiCommand::Right, 0, true });
         app.dispatchUiEvent({ UiCommand::Select, 0, true });
@@ -707,7 +924,7 @@ void testKitfsRegisterSmbServerDirectlyFromFileBrowser() {
         auto mockSmb = std::make_shared<MockSmbServerBackend>();
         app.fileSystem().registerBackend("smb", mockSmb);
 
-        // Console-only Home -> NES -> ROMs -> Browse for ROM file.
+        // Home -> NES -> ROMs -> Change Source Directory.
         for (int i = 0; i < 2; ++i) app.dispatchUiEvent({ UiCommand::Select, 0, true });
         app.dispatchUiEvent({ UiCommand::Right, 0, true });
         app.dispatchUiEvent({ UiCommand::Select, 0, true });
@@ -762,16 +979,10 @@ void testKitfsRegisterSmbServerDirectlyFromFileBrowser() {
             "Registered SMB mount persisted in CoreStorageConfig"
         );
 
-        // Contra.nes should be listed directly from the SMB share; activate it to launch!
-        int romIdx = -1;
-        for (int i = 0; i < static_cast<int>(app.browserController()->rows().size()); ++i) {
-            if (app.browserController()->rows()[static_cast<std::size_t>(i)].label == "Contra.nes") {
-                romIdx = i;
-                break;
-            }
-        }
-        RB_REQUIRE(romIdx >= 0, "Contra.nes listed inside registered SMB share");
-        app.browserController()->activateFileRow(romIdx);
+        app.dispatchUiEvent({ UiCommand::Start, 0, true });
+        const auto games = app.libraryIndex().gamesForCore(ConsoleId::Nes, "fceumm");
+        RB_REQUIRE(games.size() == 1 && games[0].title() == "Contra", "Selected SMB source scans Contra.nes");
+        app.dispatchUiEvent({ UiCommand::Select, 0, true });
         RB_REQUIRE(
             settledScreen(app) == TvScreen::AssignControllers,
             "Opening Contra.nes from SMB transitions cleanly to AssignControllers"
@@ -781,8 +992,8 @@ void testKitfsRegisterSmbServerDirectlyFromFileBrowser() {
         app.openCoreRomsFolderPicker("fceumm");
         RB_REQUIRE(settledScreen(app) == TvScreen::FileBrowser, "Opened FCEUmm folder picker");
         RB_REQUIRE(
-            app.browserController()->isAtSourcesRoot(),
-            "Folder picker starts at Sources root when no custom folder is configured"
+            app.browserController()->currentDirectory().toString(false) == "smb://192.168.1.50/Games",
+            "Folder picker reopens the configured source directory"
         );
         RB_REQUIRE(app.browserController()->openPath("smb://192.168.1.50/"), "Opened bare SMB server root");
         // Rows: [0]=SelectCurrentDirectory, [1]="..", [2]="Games"
@@ -1170,7 +1381,8 @@ void testConsoleMenusPagingAndController() {
     send(UiCommand::Right);
     send(UiCommand::Left);
     send(UiCommand::Menu);
-    RB_REQUIRE(settledScreen(app) == TvScreen::ConsoleLibrary, "Home only exposes vertical console navigation");
+    RB_REQUIRE(settledScreen(app) == TvScreen::ConsoleLibrary, "Menu focuses home Actions without opening settings");
+    send(UiCommand::Left);
     send(UiCommand::Down);
     send(UiCommand::Select);
     RB_REQUIRE(settledScreen(app) == TvScreen::ConsoleMenu && app.selectedConsole() == ConsoleId::Snes,
@@ -1181,8 +1393,7 @@ void testConsoleMenusPagingAndController() {
     RB_REQUIRE(settledScreen(app) == TvScreen::ConsoleMenu && app.selectedConsole() == ConsoleId::Genesis,
         "SEGA follows SNES in the vertical list");
     send(UiCommand::Back);
-    for (int i = 0; i < 5; ++i) send(UiCommand::Down);
-    // Six console menus and the navigation entry wrap back to NES.
+    for (int i = 0; i < 4; ++i) send(UiCommand::Down);
     RB_REQUIRE(app.setCoreRomsFolderAndScan("fceumm", romDir.string(), &err), "Set source: " + err);
     send(UiCommand::Select);
     RB_REQUIRE(settledScreen(app) == TvScreen::ConsoleMenu, "Console opens submenu");
@@ -1203,15 +1414,15 @@ void testConsoleMenusPagingAndController() {
     for (int i = 0; i < pageRows + 1; ++i) send(UiCommand::Up);
     RB_REQUIRE(app.focusedGameIndex() == 0, "Up returns through the ROM list");
     app.renderSingleFrame();
-    // The panel contains exactly Browse and Change Source; a third Right wraps.
+    // Repeated directions cannot select the removed single-ROM browser.
     send(UiCommand::Right);
     send(UiCommand::Right);
     send(UiCommand::Right);
     send(UiCommand::Select);
-    RB_REQUIRE(settledScreen(app) == TvScreen::FileBrowser && app.browserController()->mode() == kitfs::ui::BrowserMode::BrowseFiles,
-        "Actions wraps after two items instead of opening Core Folders & Sources");
+    RB_REQUIRE(settledScreen(app) == TvScreen::FileBrowser && app.browserController()->mode() == kitfs::ui::BrowserMode::SelectDirectory,
+        "Actions only offers the source directory picker");
     send(UiCommand::Menu); // Leave the browser and return to the actions panel.
-    send(UiCommand::Right); // Change Source Directory.
+    send(UiCommand::Down);
 
     send(UiCommand::Select);
     RB_REQUIRE(settledScreen(app) == TvScreen::FileBrowser && app.browserController()->mode() == kitfs::ui::BrowserMode::SelectDirectory,
@@ -1571,13 +1782,18 @@ void testStandalonePauseMenuRollingHistoryAndInGameCheats() {
             "Player sides persist without running any frames during the setup sequence");
         send(UiCommand::Select); // Explicit Resume.
         RB_REQUIRE(settledScreen(app) == TvScreen::Playing, "Resume starts gameplay after controller setup");
-        send(UiCommand::Menu);
-        send(UiCommand::Down); // Save.
-        for (int i = 0; i < 25; ++i) send(UiCommand::Select);
+        for (int i = 0; i < 25; ++i) {
+            send(UiCommand::Menu);
+            send(UiCommand::Down); // Save.
+            send(UiCommand::Select);
+            RB_REQUIRE(settledScreen(app) == TvScreen::Playing, "Successful save closes pause menu and resumes gameplay");
+        }
         auto history = saves.listSaveStateSlots(ConsoleId::Nes, gameId);
         RB_REQUIRE(history.size() == 20 && history.front().slotIndex == 24 && history.back().slotIndex == 5,
             "Save action always appends and rotates at default twenty");
+        send(UiCommand::Menu);
         app.renderSingleFrame();
+        send(UiCommand::Down);
         send(UiCommand::Down); // Load.
         send(UiCommand::Select);
         RB_REQUIRE(settledScreen(app) == TvScreen::LoadHistory, "Load opens a history list");
@@ -1718,9 +1934,10 @@ void testAutomaticAndManualNavigationSetup() {
         RB_REQUIRE(settledScreen(app) == TvScreen::ConsoleLibrary && store.loadNavigationProfiles().size() == 2 && store.loadProfiles().empty(),
             "Navigation setup finishes independently of emulator/game mappings");
         app.renderSingleFrame();
-        app.dispatchUiEvent({UiCommand::Up, 501, false}); // Bottom separated navigation entry.
+        app.dispatchUiEvent({UiCommand::Right, 501, false});
+        app.dispatchUiEvent({UiCommand::Down, 501, false});
         app.dispatchUiEvent({UiCommand::Select, 501, false});
-        RB_REQUIRE(settledScreen(app) == TvScreen::NavigationSetup, "Parent menu exposes Reconfigure Navigation below consoles");
+        RB_REQUIRE(settledScreen(app) == TvScreen::NavigationSetup, "Home Actions exposes Reconfigure Navigation below Settings");
         app.dispatchUiEvent({UiCommand::Back, 0, true});
         RB_REQUIRE(store.loadNavigationProfiles()[0].ok == PhysicalButton::LeftStick, "Cancel preserves previous navigation");
         app.dispatchUiEvent({UiCommand::Select, 501, false}); // Reconfigure again.
@@ -1738,7 +1955,7 @@ void testAutomaticAndManualNavigationSetup() {
         RB_REQUIRE(settledScreen(app) == TvScreen::ConsoleLibrary && store.loadNavigationProfiles()[0].menuShortcut ==
             std::vector<PhysicalButton>({PhysicalButton::Back, PhysicalButton::Start}), "Record combination directly in navigation without a type selector");
 
-        app.dispatchUiEvent({UiCommand::Down, 501, false}); // Bottom navigation entry wraps to NES.
+        app.dispatchUiEvent({UiCommand::Left, 501, false});
         app.dispatchUiEvent({UiCommand::Select, 501, false});
         app.dispatchUiEvent({UiCommand::Down, 501, false});
         app.dispatchUiEvent({UiCommand::Select, 501, false});
@@ -2281,12 +2498,7 @@ void testTwoSectionControllerPageAndIndependentWizards() {
         app.dispatchDeviceConnected(pad);
         auto ui = [&](UiCommand command) { app.dispatchUiEvent({command, pad.runtimeId, false}); };
         auto capture = [&](const std::string& name) {
-            app.renderSingleFrame();
-            const auto* directory = std::getenv("RETROBLAST_CAPTURE_CONTROLLER_UI");
-            if (!directory) return;
-            std::filesystem::create_directories(directory);
-            const auto image = std::filesystem::path(directory) / (std::string(consoleKey(console)) + "_" + name + ".bmp");
-            kit2d::testing::saveFrame(image.string().c_str());
+            captureControllerUi(app, std::string(consoleKey(console)) + "_" + name);
         };
         for (int i = 0; i < index; ++i) ui(UiCommand::Down);
         ui(UiCommand::Select); ui(UiCommand::Down); ui(UiCommand::Select);
@@ -2392,9 +2604,9 @@ void testUnifiedGameBoyMenu() {
     auto ui = [&](UiCommand command) { app.dispatchUiEvent({command,0,true}); };
     for (int i=0;i<6;++i) ui(UiCommand::Down);
     ui(UiCommand::Select);
-    RB_REQUIRE(settledScreen(app)==TvScreen::NavigationSetup, "Only six console entries precede navigation settings");
-    ui(UiCommand::Back); ui(UiCommand::Down);
-    for (int i=0;i<5;++i) ui(UiCommand::Down);
+    RB_REQUIRE(settledScreen(app)==TvScreen::ConsoleMenu && app.selectedConsole() == ConsoleId::Nes,
+        "Six console entries wrap directly to NES without a bottom navigation entry");
+    ui(UiCommand::Back); ui(UiCommand::Up);
     ui(UiCommand::Select);
     RB_REQUIRE(app.selectedConsole()==ConsoleId::Gba && settledScreen(app)==TvScreen::ConsoleMenu, "One Game Boy menu uses the full GBA control layout");
     for (int i=0;i<3;++i) ui(UiCommand::Down);
@@ -2420,11 +2632,10 @@ void testUnifiedGameBoyMenu() {
     RB_REQUIRE(app.focusedGameIndex() == 0, "Combined game list wraps through games without trailing source actions");
     ui(UiCommand::Right);
     ui(UiCommand::Select);
-    RB_REQUIRE(settledScreen(app)==TvScreen::FileBrowser, "Browse is accessible from the combined game list Actions panel");
-    const auto& filter=app.browserController()->fileFilter();
-    RB_REQUIRE(filter.matches("game.gb") && filter.matches("game.GBC") && filter.matches("game.gba") &&
-        filter.matches("game.zip") && !filter.matches("game.nes"), "Browser accepts every handheld format and excludes unrelated ROMs");
-    ui(UiCommand::Back);
+    RB_REQUIRE(settledScreen(app)==TvScreen::FileBrowser &&
+        app.browserController()->mode() == kitfs::ui::BrowserMode::SelectDirectory,
+        "Combined game list Actions offers the source directory picker");
+    ui(UiCommand::Menu);
     for (const auto& model : models) {
         app.openFileBrowser(ConsoleId::Gba,"mgba");
         RB_REQUIRE(app.browserController()->requestOpenFile(kitfs::Uri::fromLocalPath(root/model.core/model.file)), "Select handheld ROM");
@@ -2746,8 +2957,9 @@ void testNamedArchiveMenusAndPaneFocus() {
         gameId = app.libraryIndex().gamesForConsole(ConsoleId::Nes)[0].identity.gameId;
         send(UiCommand::Menu); send(UiCommand::Down); send(UiCommand::Select);
         auto recent = saves.listSaveStateSlots(ConsoleId::Nes, gameId);
-        RB_REQUIRE(recent.size() == 1 && !recent[0].coreVersion.empty(), "Save immediately creates a versioned rotating entry");
-        send(UiCommand::Down); send(UiCommand::Select); // Load.
+        RB_REQUIRE(app.currentScreen() == TvScreen::Playing && recent.size() == 1 && !recent[0].coreVersion.empty(),
+            "Save immediately creates a versioned rotating entry and resumes gameplay");
+        loadMenu(); // Load.
         send(UiCommand::Right); // Empty archive cannot steal focus.
         send(UiCommand::Menu); send(UiCommand::Select); // Add to Archive / Name.
         app.renderSingleFrame();
@@ -2757,7 +2969,9 @@ void testNamedArchiveMenusAndPaneFocus() {
         send(UiCommand::Select);
         RB_REQUIRE(app.currentScreen() == TvScreen::Playing, "Empty Archive leaves the latest Recent save ready for one-click load");
         send(UiCommand::Menu); send(UiCommand::Down); send(UiCommand::Select); // Save again.
+        RB_REQUIRE(app.currentScreen() == TvScreen::Playing, "Second save closes pause menu and resumes gameplay");
         const auto anchor = saves.listSaveStateSlots(ConsoleId::Nes, gameId).front().slotIndex;
+        send(UiCommand::Menu); send(UiCommand::Down); // Reopen pause menu on Save for follow-up action.
         send(UiCommand::Menu); send(UiCommand::Select); // Follow-up action on Save.
         send(UiCommand::Back);
         RB_REQUIRE(app.currentScreen() == TvScreen::PauseMenu && saves.listArchivedSaveStates(ConsoleId::Nes, gameId).empty(),
@@ -2768,10 +2982,11 @@ void testNamedArchiveMenusAndPaneFocus() {
             saves.listArchivedSaveStates(ConsoleId::Nes, gameId)[0].slotIndex == anchor, "Post-save action archives the exact newly written entry with a custom name");
         std::vector<std::uint8_t> original;
         RB_REQUIRE(readFileBytes(saves.saveStatePath(ConsoleId::Nes, gameId, anchor), original), "Read immutable archived state");
-        send(UiCommand::Select); send(UiCommand::Select); // Two new rotating saves.
+        send(UiCommand::Select); // New rotating save (resumes gameplay).
+        send(UiCommand::Menu); send(UiCommand::Down); send(UiCommand::Select); // Second new rotating save (resumes gameplay).
         recent = saves.listSaveStateSlots(ConsoleId::Nes, gameId);
         const auto older = recent[1].slotIndex;
-        send(UiCommand::Down); send(UiCommand::Select);
+        loadMenu();
         send(UiCommand::Down); send(UiCommand::Right); send(UiCommand::Left);
         send(UiCommand::Menu); send(UiCommand::Select); name("Older anchor");
         auto archived = saves.listArchivedSaveStates(ConsoleId::Nes, gameId);
@@ -2885,6 +3100,11 @@ void testFourDirectionalPlayerSelection() {
 }
 
 void runAll() {
+    testUsbControllerOnlyNavigationSetup();
+    testModifierButtonsConfiguration();
+    testMenuTextFitting();
+    testHomeGlobalSettings();
+    testKitfsSourceDirectoryAndLaunchRomEndToEnd();
     testHiddenExitResumeLifecycle();
     testFourDirectionalPlayerSelection();
     testNamedArchiveMenusAndPaneFocus();
@@ -2910,7 +3130,6 @@ void runAll() {
     testHeadlessAppWithKit2d();
     testIrRemoteNavigationCapture();
     testPrivateGenesisSettingsAndSaveIsolation();
-    testKitfsBrowseAndLaunchRomEndToEnd();
     testKitfsSetCoreRomsFolderAndRemoteAuthEndToEnd();
     testKitfsRegisterSmbServerDirectlyFromFileBrowser();
     testKitfsAutoListLanServersAndSaveCredentialsAutoReconnect();

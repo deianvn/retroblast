@@ -16,17 +16,33 @@ import android.view.KeyEvent;
 import android.widget.Toast;
 import java.util.ArrayDeque;
 import java.util.HashSet;
-import java.util.Locale;
 import java.util.Set;
 import org.kit2d.Kit2DActivity;
 
 public final class RetroBlastTvActivity extends Kit2DActivity {
     private static final String TAG = "RetroBlast";
     private static final int REQUEST_ROM_STORAGE = 1001;
+    private volatile UsbControllerCapture usbControllers;
+    private boolean activityResumed;
+    private boolean storagePromptOpen;
     private volatile boolean customRemoteInput;
     private final ArrayDeque<Long> remoteKeys = new ArrayDeque<>();
     private final Set<Integer> heldRemoteKeys = new HashSet<>();
     private final Set<Integer> forwardedRemoteKeys = new HashSet<>();
+
+    public static native int reconnectUsbKernelDriver(int descriptor, int interfaceId);
+
+    public String[] consumeUsbControllerEvents() {
+        return usbControllers == null ? new String[0] : usbControllers.consumeEvents();
+    }
+
+    public String[] usbControllerDevices() {
+        return usbControllers == null ? new String[0] : usbControllers.devices();
+    }
+
+    public void toggleUsbController(String path) {
+        if (usbControllers != null) usbControllers.toggle(path);
+    }
 
     public synchronized void setCustomRemoteInput(boolean enabled) {
         if (customRemoteInput && !enabled) releaseRemoteKeys();
@@ -47,10 +63,8 @@ public final class RetroBlastTvActivity extends Kit2DActivity {
 
     private static boolean isRemoteKey(KeyEvent event) {
         InputDevice device = event.getDevice();
-        if (device == null || device.supportsSource(InputDevice.SOURCE_JOYSTICK)) return false;
-        boolean virtual = device.getName().toLowerCase(Locale.ROOT).contains("virtual");
-        if (!virtual && (device.supportsSource(InputDevice.SOURCE_GAMEPAD) ||
-                device.getKeyboardType() == InputDevice.KEYBOARD_TYPE_ALPHABETIC)) return false;
+        if (device == null || !RemoteInputDevice.isKeyRemote(
+                device.getSources(), device.getKeyboardType(), device.getName())) return false;
         switch (event.getKeyCode()) {
             case KeyEvent.KEYCODE_DPAD_UP: case KeyEvent.KEYCODE_DPAD_DOWN:
             case KeyEvent.KEYCODE_DPAD_LEFT: case KeyEvent.KEYCODE_DPAD_RIGHT:
@@ -65,6 +79,17 @@ public final class RetroBlastTvActivity extends Kit2DActivity {
             default:
                 return false;
         }
+    }
+
+    public boolean isKeyRemoteDevice(String name, int vendor, int product) {
+        for (int id : InputDevice.getDeviceIds()) {
+            InputDevice device = InputDevice.getDevice(id);
+            if (device != null && device.getName().equals(name) &&
+                    device.getVendorId() == vendor && device.getProductId() == product &&
+                    RemoteInputDevice.isKeyRemote(device.getSources(),
+                            device.getKeyboardType(), device.getName())) return true;
+        }
+        return false;
     }
 
     @Override
@@ -89,6 +114,8 @@ public final class RetroBlastTvActivity extends Kit2DActivity {
 
     @Override
     protected void onPause() {
+        activityResumed = false;
+        if (usbControllers != null) usbControllers.pause();
         releaseRemoteKeys();
         for (int key : forwardedRemoteKeys) onNativeKeyUp(key);
         forwardedRemoteKeys.clear();
@@ -98,7 +125,9 @@ public final class RetroBlastTvActivity extends Kit2DActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        usbControllers = new UsbControllerCapture(this);
         if (savedInstanceState == null && !hasRomStorageAccess()) {
+            storagePromptOpen = true;
             new AlertDialog.Builder(this)
                     .setTitle(R.string.rom_storage_title)
                     .setMessage(R.string.rom_storage_explanation)
@@ -107,8 +136,25 @@ public final class RetroBlastTvActivity extends Kit2DActivity {
                                     ? R.string.rom_storage_settings : R.string.rom_storage_allow,
                             (dialog, which) -> requestRomStorageAccess())
                     .setNegativeButton(R.string.rom_storage_not_now, null)
+                    .setOnDismissListener(dialog -> {
+                        storagePromptOpen = false;
+                        if (activityResumed) usbControllers.resume();
+                    })
                     .show();
         }
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        activityResumed = true;
+        if (usbControllers != null && !storagePromptOpen) usbControllers.resume();
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (usbControllers != null) usbControllers.destroy();
+        super.onDestroy();
     }
 
     private boolean hasRomStorageAccess() {

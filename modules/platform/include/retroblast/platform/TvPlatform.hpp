@@ -46,6 +46,14 @@ struct PlatformFrameEvents {
     std::vector<input::WizardCaptureEvent> wizardEvents;
     std::vector<input::DeviceIdentity> connectedDevices;
     std::vector<input::DeviceRuntimeId> disconnectedDevices;
+    std::vector<std::string> inputNotices;
+};
+
+struct UsbControllerDevice {
+    std::string path;
+    std::string name;
+    std::string status;
+    bool supported {false};
 };
 
 struct TvPlatformConfig {
@@ -69,6 +77,11 @@ public:
     void setRemoteNavigationEnabled(bool enabled) noexcept { remoteNavigationEnabled_ = enabled; }
     void handleRemoteKey(std::uint8_t key, bool pressed, PlatformFrameEvents& events);
     const input::DeviceLiveState& remoteNavigationState() const noexcept { return remoteNavigationState_; }
+    static bool supportsExclusiveUsbControllers() noexcept;
+    std::vector<UsbControllerDevice> usbControllerDevices() const;
+    void toggleUsbController(const std::string& path);
+    void handleUsbControllerEvent(const std::vector<std::string>& event,
+        input::DeviceRegistry& registry, PlatformFrameEvents& events);
 
     bool initialize(
         const TvPlatformConfig& config,
@@ -101,6 +114,8 @@ private:
     void connectController(const kit2d::ControllerInfo& info, input::DeviceRegistry& registry, PlatformFrameEvents& events);
     void synchronizeControllerVisibility(input::DeviceRegistry& registry, PlatformFrameEvents& events);
     void pollRemoteKeys(PlatformFrameEvents& events);
+    void pollUsbControllers(input::DeviceRegistry& registry, PlatformFrameEvents& events);
+    static bool isAndroidKeyRemote(const kit2d::ControllerInfo& info);
     UiCommand remoteNavigationCommand(std::uint8_t key) const;
     UiCommand navigationCommand(input::DeviceRuntimeId device, input::PhysicalButton button, UiCommand fallback) const;
     NavigationResolver navigationResolver_;
@@ -115,7 +130,8 @@ private:
     void routeController(const kit2d::ControlEvent& event, input::DeviceRegistry& registry, PlatformFrameEvents& events);
     void routeButton(input::DeviceRuntimeId device, input::PhysicalButton button, bool pressed,
                      input::DeviceRegistry& registry, PlatformFrameEvents& events);
-    void routeRawButton(const kit2d::RawButtonEvent& event, input::DeviceRegistry& registry, PlatformFrameEvents& events);
+    void routeRawButton(input::DeviceRuntimeId device, std::uint8_t button, bool pressed, bool mappedDevice,
+        input::DeviceRegistry& registry, PlatformFrameEvents& events);
     void routeAxis(input::DeviceRuntimeId device, input::PhysicalAxis axis, float value, bool raw,
                    input::DeviceRegistry& registry, PlatformFrameEvents& events);
     void collectHeldDirections(input::DeviceRegistry& registry, PlatformFrameEvents& events) const;

@@ -12,9 +12,11 @@ namespace retroblast::frontend {
 class BitmapFont {
 public:
     static constexpr int kTextScale = 4;
+    static constexpr int kPromptTextScale = 6;
     static constexpr int kLineHeight = 7 * kTextScale;
-    static int measureWidth(std::string_view text) noexcept;
-    static std::string fitText(std::string_view text, int maxWidth);
+    static int measureWidth(std::string_view text, int scale = kTextScale) noexcept;
+    static std::string fitText(std::string_view text, int maxWidth, int scale = kTextScale);
+    static std::string fitTextSuffix(std::string_view text, int maxWidth);
     static int lineHeight() noexcept { return kLineHeight; }
 
     static void drawText(
@@ -25,7 +27,8 @@ public:
         std::uint8_t r,
         std::uint8_t g,
         std::uint8_t b,
-        std::uint8_t a = 255
+        std::uint8_t a = 255,
+        int scale = kTextScale
     );
 
     static void drawParagraph(kit2d::Graphics& graphics, std::string_view text, int x, int y,
@@ -39,7 +42,8 @@ public:
         std::uint8_t r,
         std::uint8_t g,
         std::uint8_t b,
-        std::uint8_t a = 255
+        std::uint8_t a = 255,
+        int scale = kTextScale
     );
 };
 
