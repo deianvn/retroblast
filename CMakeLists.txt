@@ -64,9 +64,13 @@ elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/third_party/kitfs/CMakeLists.txt")
 elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../kitfs/CMakeLists.txt")
     set(_retroblast_kitfs_dir "${CMAKE_CURRENT_SOURCE_DIR}/../kitfs")
 else()
-    message(FATAL_ERROR
-        "KitFS not found. Place kitfs in third_party/kitfs or ../kitfs, "
-        "or pass -DRETROBLAST_KITFS_SOURCE_DIR=<path>.")
+    include(FetchContent)
+    FetchContent_Declare(
+        kitfs
+        GIT_REPOSITORY https://github.com/deianvn/kitfs.git
+        GIT_TAG v0.1
+        GIT_SHALLOW TRUE
+    )
 endif()
 
 option(RETROBLAST_FETCH_LIBSMB2 "Fetch libsmb2 via FetchContent for full SMB2/SMB3 browsing when not installed" ON)
@@ -75,7 +79,11 @@ set(KITFS_BUILD_DEMO OFF CACHE BOOL "Disable KitFS standalone demo" FORCE)
 set(KITFS_BUILD_TESTS OFF CACHE BOOL "Disable KitFS standalone tests" FORCE)
 set(KITFS_ENABLE_LIBSMB2 ON CACHE BOOL "Enable SMB2/SMB3 support in KitFS" FORCE)
 set(KITFS_FETCH_LIBSMB2 ${RETROBLAST_FETCH_LIBSMB2} CACHE BOOL "Fetch libsmb2 in KitFS when not installed" FORCE)
-add_subdirectory("${_retroblast_kitfs_dir}" "${CMAKE_CURRENT_BINARY_DIR}/kitfs-build" EXCLUDE_FROM_ALL)
+if(DEFINED _retroblast_kitfs_dir)
+    add_subdirectory("${_retroblast_kitfs_dir}" "${CMAKE_CURRENT_BINARY_DIR}/kitfs-build" EXCLUDE_FROM_ALL)
+else()
+    FetchContent_MakeAvailable(kitfs)
+endif()
 
 # -----------------------------------------------------------------------------
 # Third-party: libretro headers & bundled FCEUmm NES core

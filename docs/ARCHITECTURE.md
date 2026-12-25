@@ -14,9 +14,9 @@ RetroBlast is a controller-first, TV-only multi-console emulator frontend target
 | `platform` | `retroblast_platform` | SDL3 TV bootstrap, `kit2d` v0.7 external backend bridge (`Kit2dSdlBackend`), streaming GPU texture upload, `SDL_AudioStream` pacing, raw multi-gamepad + TV remote + keyboard/pointer event pump, and Android TV / tvOS storage paths. |
 | `frontend-tv` | `retroblast_frontend_tv` | Directional TV focus navigation, screen stack, embedded KitFS (`KitFS::ui`) file browser & per-core ROM folder picker, Core Folders & Sources manager, shared Controls / Assign Controllers / Cheats / Pause screens, original NES controller diagram, and custom uppercase Game Genie keyboard. |
 
-## How `kit2d` v0.7 Is Used Without Coupling Emulator Timing
+## How `kit2d` v0.8 Is Used Without Coupling Emulator Timing
 
-`kit2d` (`v0.7`, pinned in `third_party/kit2d`) is compiled with `-DKIT2D_BACKEND=external`.
+`kit2d` (`v0.8`, pinned in `third_party/kit2d`) is compiled with `-DKIT2D_BACKEND=external`.
 
 1. `platform::Kit2dSdlBackend` implements `kit2d::platform::RenderDevice` and lifecycle hooks on top of SDL3's `SDL_Window*` and `SDL_Renderer*`.
 2. `frontend-tv` uses `kit2d::Graphics` and `kit2d::Viewport` for TV UI layout, cards, original NES controller diagrams, custom keyboards, and pause overlays.

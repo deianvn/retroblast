@@ -64,7 +64,7 @@ CORE** switches back to ares; each core keeps separate saves. See the
 [Android prototype instructions](targets/android-tv/README.md#local-only-faster-genesis-prototype).
 This prototype is **not cleared for public distribution or store submission**.
 
-Place Kit2D 0.7.1 and KitFS 0.2 next to RetroBlast, or set
+Place Kit2D 0.8 and KitFS v0.1 next to RetroBlast, or set
 `RETROBLAST_KIT2D_SOURCE_DIR` and `RETROBLAST_KITFS_SOURCE_DIR` to their checkouts.
 The frontend integration tests expect the installed emulator cores in the build directory.
 
